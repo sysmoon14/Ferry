@@ -194,6 +194,9 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE skyNumber IS NOT NULL AND hidden = 0 AND primaryId IS NULL ORDER BY skyNumber")
     fun observeSkyAll(): Flow<List<ChannelEntity>>
 
+    @Query("SELECT * FROM channels WHERE skyNumber IS NOT NULL AND hidden = 0 AND primaryId IS NULL ORDER BY skyNumber")
+    suspend fun skyAll(): List<ChannelEntity>
+
     /** Zap order in the Sky layout: one section, or every Sky channel when [section] is null. */
     @Query("SELECT id FROM channels WHERE skyNumber IS NOT NULL AND hidden = 0 AND primaryId IS NULL AND (:section IS NULL OR skySection = :section) ORDER BY skyNumber")
     suspend fun skyIds(section: String?): List<String>

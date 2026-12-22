@@ -79,12 +79,18 @@ fun ChannelEntity.toDto() = ChannelDto(id, displayName, tvgId, logo, groupTitle,
     val nextStop: Long? = null,
 )
 
-/** The programme on air at [now] for each of [channels] that has one. Where guides overlap, the latest to start wins. */
+/** One thing plenty of people are probably watching. [match] names it when that's why ("Leeds v Everton"), with its [competition]. */
+@Serializable data class PopularDto(val channel: ChannelDto, val now: NowDto, val match: String? = null, val competition: String? = null)
+
+/** What one channel's [listings] say is on at [now]. Where guides overlap, the latest to start wins. */
+internal fun onAir(listings: List<ProgrammeEntity>, now: Long): ProgrammeEntity? = listings.filter { it.start <= now && it.stop > now }.maxByOrNull { it.start }
+
+/** The programme on air at [now] for each of [channels] that has one. */
 internal fun nowOn(channels: List<ChannelEntity>, listings: List<ProgrammeEntity>, now: Long): List<NowDto> {
     val byKey = listings.groupBy { it.channelKey }
     return channels.mapNotNull { c ->
         val shown = byKey[c.epgKey].orEmpty()
-        val on = shown.filter { it.start <= now && it.stop > now }.maxByOrNull { it.start } ?: return@mapNotNull null
+        val on = onAir(shown, now) ?: return@mapNotNull null
         // Only what follows straight on: a gap in the guide isn't "next".
         val next = shown.filter { it.start in on.stop - 60_000..on.stop + 300_000 && it.stop > on.stop }.minByOrNull { it.start }
         NowDto(c.id, on.title, on.start, on.stop, next?.title, next?.stop)

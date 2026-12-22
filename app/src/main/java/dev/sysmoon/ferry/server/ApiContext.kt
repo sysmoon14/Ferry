@@ -3,8 +3,11 @@ package dev.sysmoon.ferry.server
 import dev.sysmoon.ferry.AppGraph
 import dev.sysmoon.ferry.data.BbcIplayer
 import dev.sysmoon.ferry.data.Competition
+import dev.sysmoon.ferry.data.Fixture
 import dev.sysmoon.ferry.data.FootballData
+import dev.sysmoon.ferry.data.MatchState
 import dev.sysmoon.ferry.data.MqttConfig
+import dev.sysmoon.ferry.data.PopularNow
 import dev.sysmoon.ferry.data.SkyLineup
 import dev.sysmoon.ferry.data.SourceType
 import dev.sysmoon.ferry.data.epgKey
@@ -12,8 +15,10 @@ import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.parseAuthorizationHeader
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -82,6 +87,30 @@ internal class ApiContext(val g: AppGraph) {
                 })
             }
         }
+    }
+
+    /** What most people are likely to be watching at [now]: see [PopularNow]. */
+    suspend fun popularNow(now: Long): List<PopularDto> {
+        val dao = g.db.channels()
+        val rows = (dao.favourites() + dao.skyAll().ifEmpty { dao.allPrimaries() }).filter { !it.hidden }.distinctBy { it.id }
+        val big = PopularNow.channels(rows)
+        val live = liveMatches(now)
+        val sports = if (live.isEmpty()) emptyList() else PopularNow.sports(rows)
+        val asked = (big + sports).distinctBy { it.id }
+        val listings = asked.map { it.epgKey }.distinct().chunked(500).flatMap { g.db.programmes().window(it, now, now + 6 * 3_600_000L) }
+        val byKey = listings.groupBy { it.channelKey }
+        val on = asked.mapNotNull { c -> onAir(byKey[c.epgKey].orEmpty(), now)?.let { c.id to it } }.toMap()
+        val picks = PopularNow.pick(PopularNow.matches(sports, on, live), big, on, 16)
+        val shown = nowOn(picks.map { it.channel }, listings, now).associateBy { it.id }
+        return picks.mapNotNull { p -> shown[p.channel.id]?.let { PopularDto(p.channel.toDto(), it, p.fixture?.title, p.fixture?.competition?.label) } }
+    }
+
+    /** Matches being played, from the scores Ferry already follows. A slow scores site is left behind: the channels matter more. */
+    private suspend fun liveMatches(now: Long): List<Fixture> {
+        val asking = g.scope.async {
+            Competition.enabled(g.settings.competitions()).flatMap { runCatching { g.football.fixtures(it, FootballData.today(), 0) }.getOrDefault(emptyList()) }
+        }
+        return withTimeoutOrNull(4_000) { asking.await() }.orEmpty().filter { it.state == MatchState.LIVE && now - it.kickoff in 0..4 * 3_600_000L }
     }
 
     /** The streams that might show fixture [id], best first; null when there's no such fixture. */

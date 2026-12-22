@@ -92,6 +92,7 @@ internal fun Route.channelRoutes(api: ApiContext) {
             val listings = favourites.map { it.epgKey }.distinct().chunked(500).flatMap { g.db.programmes().window(it, now, now + 6 * 3_600_000L) }
             call.respond(nowOn(favourites, listings, now))
         }
+        get("/popular/now") { call.respond(popularNow(System.currentTimeMillis())) }
         post("/favourites/order") {
             val ids = call.receive<OrderRequest>().ids
             g.db.withTransaction { ids.forEachIndexed { i, id -> g.db.channels().setSortOrder(id, i) } }

@@ -375,6 +375,7 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | PATCH | `/channels/{id}` | `{favourite?, hidden?}` |
 | GET | `/groups`, `/favourites` | |
 | GET | `/favourites/now` | what each favourite is showing: `id`, `title`, `start`, `stop` (epoch ms), and `next`, `nextStop`; channels without a guide are left out |
+| GET | `/popular/now` | what most people are likely to be watching: a `channel` and its `now` (as above) for each big match being played (with `match` and `competition`), then the UK's most watched channels in order. It goes by which channels the country watches most, not by live viewing figures |
 | POST | `/groups/hidden` | `{group, hidden}` |
 | POST | `/favourites/order` | `{ids: [...]}` |
 | POST | `/play` | `{channelId? tvgId? number? name?}` |
