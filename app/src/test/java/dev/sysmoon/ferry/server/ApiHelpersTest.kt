@@ -1,5 +1,7 @@
 package dev.sysmoon.ferry.server
 
+import dev.sysmoon.ferry.data.ChannelEntity
+import dev.sysmoon.ferry.data.ProgrammeEntity
 import dev.sysmoon.ferry.data.Settings
 import dev.sysmoon.ferry.data.SourceType
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +80,30 @@ class ApiHelpersTest {
         assertNull(bbc.username)
         assertNull(bbc.password)
         assertTrue(bbc.refreshHours in 1..168)
+    }
+
+    // ---- What favourites are showing
+
+    @Test
+    fun favouritesSayWhatIsOnAndWhatFollows() {
+        fun channel(id: String, tvg: String?) = ChannelEntity(id, 1, id, tvg, null, null, "http://x/$id", 0, null, favourite = true)
+        fun show(key: String, start: Long, stop: Long, title: String) = ProgrammeEntity(key, start * 60_000, stop * 60_000, title, null, 1)
+        val now = 100 * 60_000L
+        val on = nowOn(
+            listOf(channel("one", "one.uk"), channel("no-guide", null), channel("off air", "off.uk"), channel("two", "two.uk"), channel("Film Channel", null)),
+            listOf(
+                show("one.uk", 60, 100, "Ended this second"), show("one.uk", 100, 130, "News"), show("one.uk", 130, 160, "Drama"),
+                show("off.uk", 160, 200, "Later"),
+                // Two guides that disagree: the later start is the more precise one.
+                show("two.uk", 0, 300, "To be announced"), show("two.uk", 90, 120, "Quiz"), show("two.uk", 180, 200, "After a gap"),
+                show("Film Channel", 50, 150, "A film"),
+            ), now,
+        )
+        assertEquals(listOf("one", "two", "Film Channel"), on.map { it.id })
+        assertEquals(NowDto("one", "News", 100 * 60_000L, 130 * 60_000L, "Drama", 160 * 60_000L), on[0])
+        assertEquals("Quiz", on[1].title)
+        assertNull("a gap isn't next", on[1].next)
+        assertEquals("A film", on[2].title)
     }
 
     // ---- Paired devices

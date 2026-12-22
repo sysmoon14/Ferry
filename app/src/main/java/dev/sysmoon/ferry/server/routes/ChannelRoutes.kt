@@ -85,6 +85,13 @@ internal fun Route.channelRoutes(api: ApiContext) {
             call.respond(OkDto())
         }
         get("/favourites") { call.respond(g.db.channels().favourites().map { it.toDto() }) }
+        // What each favourite is showing, and what follows. Channels without a guide are left out.
+        get("/favourites/now") {
+            val now = System.currentTimeMillis()
+            val favourites = g.db.channels().favourites()
+            val listings = favourites.map { it.epgKey }.distinct().chunked(500).flatMap { g.db.programmes().window(it, now, now + 6 * 3_600_000L) }
+            call.respond(nowOn(favourites, listings, now))
+        }
         post("/favourites/order") {
             val ids = call.receive<OrderRequest>().ids
             g.db.withTransaction { ids.forEachIndexed { i, id -> g.db.channels().setSortOrder(id, i) } }

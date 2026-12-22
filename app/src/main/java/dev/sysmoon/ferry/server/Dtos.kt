@@ -4,10 +4,12 @@ import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.displayName
 import dev.sysmoon.ferry.data.archiveDays
 import dev.sysmoon.ferry.data.MqttConfig
+import dev.sysmoon.ferry.data.ProgrammeEntity
 import dev.sysmoon.ferry.data.ProviderList
 import dev.sysmoon.ferry.data.StreamQuality
 import dev.sysmoon.ferry.data.SourceEntity
 import dev.sysmoon.ferry.data.SourceType
+import dev.sysmoon.ferry.data.epgKey
 import dev.sysmoon.ferry.player.NowPlaying
 import kotlinx.serialization.Serializable
 
@@ -66,6 +68,28 @@ data class ChannelDto(
 )
 
 fun ChannelEntity.toDto() = ChannelDto(id, displayName, tvgId, logo, groupTitle, number, favourite, hidden, streamCount, archiveDays)
+
+/** What a channel is showing now, and what follows. Times are epoch milliseconds. */
+@Serializable data class NowDto(
+    val id: String,
+    val title: String,
+    val start: Long,
+    val stop: Long,
+    val next: String? = null,
+    val nextStop: Long? = null,
+)
+
+/** The programme on air at [now] for each of [channels] that has one. Where guides overlap, the latest to start wins. */
+internal fun nowOn(channels: List<ChannelEntity>, listings: List<ProgrammeEntity>, now: Long): List<NowDto> {
+    val byKey = listings.groupBy { it.channelKey }
+    return channels.mapNotNull { c ->
+        val shown = byKey[c.epgKey].orEmpty()
+        val on = shown.filter { it.start <= now && it.stop > now }.maxByOrNull { it.start } ?: return@mapNotNull null
+        // Only what follows straight on: a gap in the guide isn't "next".
+        val next = shown.filter { it.start in on.stop - 60_000..on.stop + 300_000 && it.stop > on.stop }.minByOrNull { it.start }
+        NowDto(c.id, on.title, on.start, on.stop, next?.title, next?.stop)
+    }
+}
 
 @Serializable data class OptionsDto(
     val mergeDuplicates: Boolean,

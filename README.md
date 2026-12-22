@@ -374,6 +374,7 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET | `/channels?q=&group=&limit=&offset=` | paged |
 | PATCH | `/channels/{id}` | `{favourite?, hidden?}` |
 | GET | `/groups`, `/favourites` | |
+| GET | `/favourites/now` | what each favourite is showing: `id`, `title`, `start`, `stop` (epoch ms), and `next`, `nextStop`; channels without a guide are left out |
 | POST | `/groups/hidden` | `{group, hidden}` |
 | POST | `/favourites/order` | `{ids: [...]}` |
 | POST | `/play` | `{channelId? tvgId? number? name?}` |
