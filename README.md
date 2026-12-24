@@ -97,6 +97,11 @@ Everything is in `ui/Theme.kt` (colours, type, shapes, focus, tags, dialogs, ico
 - The grid is compact and fills the screen (about ten and a half channels on a 1080p TV).
 - Up/down in the grid keeps you lined up with the time you were on, whatever the programme lengths.
   **CH+/CH−** page a screenful of channels; **Play/Pause** jumps the grid back to now.
+- **Fast-forward / rewind** jump to the next or previous morning, midday or evening, as far as the listings
+  go (up to a week). Holding OK on a channel has **Go to an evening** too, for remotes without those keys.
+- **Number keys** go to that channel in the list.
+- Programmes too short to have their titles read are drawn as one block with the neighbours; the one
+  highlighted opens out over them.
 - Programmes are loaded for the rows on screen (plus a margin) as you scroll, so long lists stay quick.
 - **OK** on a live programme plays it; on a past programme with catch-up it plays from the start; on one that
   hasn't started it sets (or clears) a reminder, shown with a bell.
@@ -128,8 +133,11 @@ Everything is in `ui/Theme.kt` (colours, type, shapes, focus, tags, dialogs, ico
   decoder and whether tunnelling is on. Press Info (short) for the card as usual.
   - **OK** on a programme that hasn't started sets a reminder.
 - **Last-channel key** (where the remote has one) flips to the previous channel.
-- **Number keys** tune by channel number (Sky numbers when the Sky layout is on).
-- **CH+/CH−** and the remote's rewind / fast-forward keys work as you'd expect.
+- **Number keys** tune by channel number (Sky numbers when the Sky layout is on), and say so if there isn't one.
+- **CH+/CH−** count every press and tune where you stop, so three quick presses are three channels on.
+- **Pausing** live TV for more than a moment carries on from where you were, on channels with catch-up;
+  elsewhere it goes back to live and says so. A catch-up programme that ends goes on to the next one.
+- **Play, pause and stop** work from other apps' controls too (Home Assistant, a phone remote, voice).
 - **Back** returns to the guide with the stream still playing in the **mini player** (top-right). Pick the
   same channel to go back to full screen (the info card only pops up when the channel changes). Back from
   the main menu exits Ferry, and leaving Ferry (Back or Home) stops playback.

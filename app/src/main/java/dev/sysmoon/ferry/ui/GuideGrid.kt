@@ -47,6 +47,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -100,6 +101,9 @@ import dev.sysmoon.ferry.data.shownNumber
 import dev.sysmoon.ferry.graph
 import dev.sysmoon.ferry.player.ZapScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -189,15 +193,37 @@ private class NextRows : LazyListPrefetchStrategy {
 private class Labels(private val measurer: TextMeasurer, private val style: TextStyle) {
     private val bold = style.copy(fontWeight = FontWeight.Medium)
     private val strong = style.copy(fontWeight = FontWeight.SemiBold)
-    private val kept = object : LinkedHashMap<String, TextLayoutResult>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>) = size > 400
+    private val kept = object : LinkedHashMap<String, TextLayoutResult>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>) = size > 800
     }
 
-    /** [weight]: 0 as it is, 1 for what's on now, 2 for the highlighted channel. */
-    fun of(text: String, weight: Int = 0): TextLayoutResult = kept.getOrPut("$weight$text") {
-        measurer.measure(text, if (weight == 0) style else if (weight == 1) bold else strong, softWrap = false, maxLines = 1)
+    /**
+     * [weight]: 0 as it is, 1 for what's on now, 2 for the highlighted channel. Rows about to be needed
+     * are measured ahead from another thread, so the lock is only held to look and to keep, never to measure.
+     */
+    fun of(text: String, weight: Int = 0): TextLayoutResult {
+        val key = "$weight$text"
+        synchronized(kept) { kept[key] }?.let { return it }
+        val made = measurer.measure(text, if (weight == 0) style else if (weight == 1) bold else strong, softWrap = false, maxLines = 1)
+        synchronized(kept) { kept[key] = made }
+        return made
     }
 }
+
+/** A block of a row and what it says: the same whether it's being drawn or got ready to be. */
+private class Labelled(val block: CellBlock, val on: Boolean, val past: Boolean, val text: String) {
+    val weight get() = if (on) 1 else 0
+}
+
+/** The blocks of a row showing from [start], with half an hour either side for the slide to bring in. */
+private fun labelled(programmes: List<ProgrammeEntity>, start: Long, now: Long): List<Labelled> =
+    guideBlocks(programmes.filter { it.stop > start - SLOT_MS && it.start < start + WINDOW_MS + SLOT_MS }, READABLE_MS, JOINED_MS).map { b ->
+        val on = b.start <= now && b.stop > now
+        val past = b.stop <= now
+        // Several in one: from the one on now, which is what they'll be looking for.
+        val named = if (on) b.programmes.filter { it.stop > maxOf(now, start) }.ifEmpty { b.programmes } else b.programmes
+        Labelled(b, on, past, blockLabel(named.map { it.title }))
+    }
 
 /** The small marks drawn in rows, shared by all of them. */
 private class Marks(val star: VectorPainter, val bell: VectorPainter, val replay: VectorPainter)
@@ -466,6 +492,25 @@ fun GuideGrid(
             val numbers = MaterialTheme.typography.labelMedium.let { remember(measurer, it) { Labels(measurer, it) } }
             val marks = Marks(rememberVectorPainter(FerryIcons.Star), rememberVectorPainter(FerryIcons.Bell), rememberVectorPainter(FerryIcons.Replay))
                 .let { m -> remember(m.star, m.bell, m.replay) { m } }
+            // Titles take longest of all in a new row, so those of the next screenful each way are measured
+            // before they're wanted, somewhere that doesn't hold up the picture.
+            val rowsNow by rememberUpdatedState(now)
+            LaunchedEffect(labels, channels) {
+                snapshotFlow { Triple(listState.firstVisibleItemIndex, grid.windowStart, grid.programmes) }.collectLatest { (first, start, programmes) ->
+                    val near = (first until first + 2 * grid.page) + (first - grid.page until first)
+                    withContext(Dispatchers.Default) {
+                        for (i in near) {
+                            val ch = channels.getOrNull(i) ?: continue
+                            ensureActive()
+                            for (l in labelled(programmes[ch.epgKey].orEmpty(), start, rowsNow)) {
+                                labels.of(l.text, l.weight)
+                                if (l.block.programmes.size > 1) l.block.programmes.forEach { p -> labels.of(p.title, if (p.start <= rowsNow && p.stop > rowsNow) 1 else 0) }
+                            }
+                            numbers.of("${ch.shownNumber}")
+                        }
+                    }
+                }
+            }
             // Fill the rest of the screen; the last row may be partly visible.
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().onSizeChanged { grid.viewPx = it.height },
@@ -653,7 +698,12 @@ private fun GridRow(
         Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer { translationX = slide() * size.width }
-                    .drawWithCache { cells(grid, channel, programmes, now, reminded, labels, marks) { here } }
+                    .drawWithCache { cells(grid, channel, programmes, now, reminded, labels, marks) }
+            )
+            // In a layer of its own: a press draws this again in two rows, and none of their cells.
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { translationX = slide() * size.width }
+                    .drawWithCache { highlight(grid, channel, programmes, now, reminded, labels, marks) { here } }
             )
         }
     }
@@ -662,74 +712,83 @@ private fun GridRow(
 /** A cell as it will be drawn: worked out when the row or the window changes, not on every draw. */
 private class Cell(val left: Float, val width: Float, val fill: Color, val elapsed: Float, val ink: Color, val icon: VectorPainter?, val label: TextLayoutResult?, val ticks: List<Float>)
 
+/** Where times fall across a row, shared by its cells and the highlight over them. */
+private class Scale(scope: CacheDrawScope, val start: Long) {
+    val perMs = scope.size.width / WINDOW_MS
+    val gap = with(scope) { CELL_GAP.toPx() }
+    val pad = with(scope) { CELL_PAD.toPx() }
+    val round = CornerRadius(with(scope) { 6.dp.toPx() })
+    fun x(t: Long) = perMs * (t.coerceIn(start - SLOT_MS, start + WINDOW_MS + SLOT_MS) - start)
+}
+
+private fun Marks.of(p: ProgrammeEntity, channel: ChannelEntity, now: Long, reminded: Set<String>) = when {
+    "${channel.epgKey}@${p.start}" in reminded -> bell
+    p.stop <= now && channel.archiveDays > 0 && p.start > now - channel.archiveDays * DAY_MS -> replay
+    else -> null
+}
+
 private fun CacheDrawScope.cells(
-    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>, now: Long, reminded: Set<String>,
-    labels: Labels, marks: Marks, here: () -> Boolean,
-): androidx.compose.ui.draw.DrawResult {
-    val start = grid.windowStart
-    val perMs = size.width / WINDOW_MS
-    val gap = CELL_GAP.toPx()
-    // Half an hour either side as well, for the slide to bring in.
-    val from = start - SLOT_MS
-    val until = start + WINDOW_MS + SLOT_MS
-    fun x(t: Long) = perMs * (t.coerceIn(from, until) - start)
-    fun live(p: ProgrammeEntity) = p.start <= now && p.stop > now
-    fun icon(p: ProgrammeEntity) = when {
-        "${channel.epgKey}@${p.start}" in reminded -> marks.bell
-        p.stop <= now && channel.archiveDays > 0 && p.start > now - channel.archiveDays * DAY_MS -> marks.replay
-        else -> null
-    }
-    val shown = programmes.filter { it.stop > from && it.start < until }
-    val cells = guideBlocks(shown, READABLE_MS, JOINED_MS).map { b ->
-        val left = x(b.start)
-        val width = (x(b.stop) - left - gap).coerceAtLeast(gap)
-        val on = b.start <= now && b.stop > now
-        val past = b.stop <= now
+    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>, now: Long, reminded: Set<String>, labels: Labels, marks: Marks,
+): DrawResult {
+    val at = Scale(this, grid.windowStart)
+    val cells = labelled(programmes, at.start, now).map { l ->
+        val b = l.block
+        val left = at.x(b.start)
+        val width = (at.x(b.stop) - left - at.gap).coerceAtLeast(at.gap)
         val room = left + width - maxOf(left, 0f) > 40.dp.toPx()
         Cell(
             left, width,
-            fill = if (past) FerryColors.CellPast else if (on) FerryColors.CellLive else FerryColors.Navy,
-            elapsed = if (on) (perMs * (now - start) - left).coerceIn(0f, width) else 0f,
-            ink = if (past) FerryColors.Dim else FerryColors.Text,
-            icon = if (b.programmes.size == 1) icon(b.programmes[0]) else b.programmes.firstNotNullOfOrNull { p -> icon(p).takeIf { it === marks.bell } },
-            // Several in one: from the one on now, which is what they'll be looking for.
-            label = if (!room) null else labels.of(blockLabel(b.programmes.filter { past || it.stop > maxOf(now, start) || !on }.ifEmpty { b.programmes }.map { it.title }), if (on) 1 else 0),
-            ticks = b.programmes.drop(1).map { x(it.start) },
+            fill = if (l.past) FerryColors.CellPast else if (l.on) FerryColors.CellLive else FerryColors.Navy,
+            elapsed = if (l.on) (at.perMs * (now - at.start) - left).coerceIn(0f, width) else 0f,
+            ink = if (l.past) FerryColors.Dim else FerryColors.Text,
+            icon = if (b.programmes.size == 1) marks.of(b.programmes[0], channel, now, reminded)
+            else marks.bell.takeIf { b.programmes.any { p -> marks.of(p, channel, now, reminded) === marks.bell } },
+            label = if (room) labels.of(l.text, l.weight) else null,
+            ticks = b.programmes.drop(1).map { at.x(it.start) },
         )
     }
-    val round = CornerRadius(6.dp.toPx())
-    val pad = CELL_PAD.toPx()
     return onDrawBehind {
         // No listings: an empty outlined track, not a cell full of "No guide data".
         if (cells.isEmpty()) {
-            if (here()) outlined(0f, size.width - gap, round)
-            else drawRoundRect(FerryColors.Line, Offset(0.5.dp.toPx(), 0.5.dp.toPx()), Size(size.width - gap - 1.dp.toPx(), size.height - 1.dp.toPx()), round, Stroke(1.dp.toPx()))
-            return@onDrawBehind
+            drawRoundRect(FerryColors.Line, Offset(0.5.dp.toPx(), 0.5.dp.toPx()), Size(size.width - at.gap - 1.dp.toPx(), size.height - 1.dp.toPx()), at.round, Stroke(1.dp.toPx()))
         }
         for (c in cells) {
-            drawRoundRect(c.fill, Offset(c.left, 0f), Size(c.width, size.height), round)
+            drawRoundRect(c.fill, Offset(c.left, 0f), Size(c.width, size.height), at.round)
             // What has already aired of the programme that's on: its right edge is "now".
-            if (c.elapsed > 0f) clipRect(right = c.left + c.elapsed) { drawRoundRect(FerryColors.CellElapsed, Offset(c.left, 0f), Size(c.width, size.height), round) }
-            for (t in c.ticks) drawRect(FerryColors.Deep, Offset(t - gap / 2, size.height - 6.dp.toPx()), Size(1.5.dp.toPx(), 6.dp.toPx()))
-            title(c.label, c.icon, marks, c.ink, maxOf(c.left, 0f) + pad, c.left + c.width - pad / 2, if (c.elapsed >= c.width - pad) FerryColors.CellElapsed else c.fill)
+            if (c.elapsed > 0f) clipRect(right = c.left + c.elapsed) { drawRoundRect(FerryColors.CellElapsed, Offset(c.left, 0f), Size(c.width, size.height), at.round) }
+            for (t in c.ticks) drawRect(FerryColors.Deep, Offset(t - at.gap / 2, size.height - 6.dp.toPx()), Size(1.5.dp.toPx(), 6.dp.toPx()))
+            title(c.label, c.icon, marks, c.ink, maxOf(c.left, 0f) + at.pad, c.left + c.width - at.pad / 2, if (c.elapsed >= c.width - at.pad) FerryColors.CellElapsed else c.fill)
         }
+    }
+}
+
+/** The highlight, over the cells of the row it's on. [here]: whether that's this row. */
+private fun CacheDrawScope.highlight(
+    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>, now: Long, reminded: Set<String>, labels: Labels, marks: Marks, here: () -> Boolean,
+): DrawResult {
+    val at = Scale(this, grid.windowStart)
+    return onDrawBehind {
         if (!here()) return@onDrawBehind
-        val p = programmeAt(programmes, grid.time, start, start + WINDOW_MS) ?: return@onDrawBehind
-        val label = labels.of(p.title, if (live(p)) 1 else 0)
-        var left = maxOf(x(p.start), 0f)
-        var right = minOf(x(p.stop), size.width) - gap
+        val p = programmeAt(programmes, grid.time, at.start, at.start + WINDOW_MS)
+        if (p == null) { outlined(0f, size.width - at.gap, at.round); return@onDrawBehind }
+        val live = p.start <= now && p.stop > now
+        val icon = marks.of(p, channel, now, reminded)
+        val label = labels.of(p.title, if (live) 1 else 0)
+        var left = maxOf(at.x(p.start), 0f)
+        var right = minOf(at.x(p.stop), size.width) - at.gap
         // A short one opens out over its neighbours, so what's highlighted can always be read.
         if (p.stop - p.start < READABLE_MS) {
-            val wide = label.size.width + 2 * pad + if (icon(p) != null) 18.dp.toPx() else 0f
+            val wide = label.size.width + 2 * at.pad + if (icon != null) 18.dp.toPx() else 0f
             if (right - left < wide) right = left + wide
-            if (right > size.width - gap) { left = (left - (right - size.width + gap)).coerceAtLeast(0f); right = size.width - gap }
+            if (right > size.width - at.gap) { left = (left - (right - size.width + at.gap)).coerceAtLeast(0f); right = size.width - at.gap }
         }
-        outlined(left, right - left, round)
-        val done = if (live(p) && p.stop - p.start >= READABLE_MS) (perMs * (now - start)).coerceIn(left, right) else left
-        if (done > left) clipRect(left + 1.5.dp.toPx(), 1.5.dp.toPx(), done, size.height - 1.5.dp.toPx()) {
-            drawRoundRect(FerryColors.CellElapsedFocused, Offset(left, 0f), Size(right - left, size.height), round)
+        outlined(left, right - left, at.round)
+        val done = if (live && p.stop - p.start >= READABLE_MS) (at.perMs * (now - at.start)).coerceIn(left, right) else left
+        val edge = 2.dp.toPx()
+        if (done > left + edge) clipRect(left + edge, edge, minOf(done, right - edge), size.height - edge) {
+            drawRoundRect(FerryColors.CellElapsedFocused, Offset(left, 0f), Size(right - left, size.height), at.round)
         }
-        if (right - left > 24.dp.toPx()) title(label, icon(p), marks, FerryColors.Text, left + pad, right - pad / 2, if (done >= right - pad) FerryColors.CellElapsedFocused else FerryColors.FocusFill)
+        if (right - left > 24.dp.toPx()) title(label, icon, marks, FerryColors.Text, left + at.pad, right - at.pad / 2, if (done >= right - at.pad) FerryColors.CellElapsedFocused else FerryColors.FocusFill)
     }
 }
 
