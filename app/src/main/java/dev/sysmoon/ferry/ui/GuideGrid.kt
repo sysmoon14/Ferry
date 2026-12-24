@@ -39,7 +39,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -537,7 +536,7 @@ private fun DetailPanel(
     // A frame behind the highlight, so a press only has to draw that, and this next.
     var shown by remember { mutableStateOf<Pair<ChannelEntity, ProgrammeEntity?>?>(null) }
     LaunchedEffect(Unit) {
-        snapshotFlow { if (grid.focused) channels().getOrNull(grid.row)?.let { it to grid.at(it) } else null }
+        snapshotFlow { if (grid.focused) channels().getOrNull(grid.row)?.takeIf { it.epgKey in grid.programmes }?.let { it to grid.at(it) } else null }
             .collectLatest { if (it != null) { withFrameNanos { }; shown = it } }
     }
     // Keep clear of the corner mini player while a stream is playing; tall enough that the
@@ -661,7 +660,8 @@ private fun GridRow(
 ) {
     // Only the row left and the row reached see this change.
     val here by remember(index) { derivedStateOf { grid.focused && grid.row == index } }
-    val programmes by remember(channel.epgKey) { derivedStateOf { grid.programmes[channel.epgKey].orEmpty() } }
+    // Null until they've been read, when the row stays bare: it isn't known yet that there's nothing to show.
+    val programmes by remember(channel.epgKey) { derivedStateOf { grid.programmes[channel.epgKey] } }
     var logoFailed by remember(channel.logo) { mutableStateOf(false) }
     val hasLogo = channel.logo != null && !logoFailed
     Row(Modifier.fillMaxWidth().height(rowHeight).padding(vertical = 2.dp)) {
@@ -728,8 +728,9 @@ private fun Marks.of(p: ProgrammeEntity, channel: ChannelEntity, now: Long, remi
 }
 
 private fun CacheDrawScope.cells(
-    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>, now: Long, reminded: Set<String>, labels: Labels, marks: Marks,
+    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>?, now: Long, reminded: Set<String>, labels: Labels, marks: Marks,
 ): DrawResult {
+    if (programmes == null) return onDrawBehind { }
     val at = Scale(this, grid.windowStart)
     val cells = labelled(programmes, at.start, now).map { l ->
         val b = l.block
@@ -764,8 +765,9 @@ private fun CacheDrawScope.cells(
 
 /** The highlight, over the cells of the row it's on. [here]: whether that's this row. */
 private fun CacheDrawScope.highlight(
-    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>, now: Long, reminded: Set<String>, labels: Labels, marks: Marks, here: () -> Boolean,
+    grid: GridState, channel: ChannelEntity, programmes: List<ProgrammeEntity>?, now: Long, reminded: Set<String>, labels: Labels, marks: Marks, here: () -> Boolean,
 ): DrawResult {
+    if (programmes == null) return onDrawBehind { }
     val at = Scale(this, grid.windowStart)
     return onDrawBehind {
         if (!here()) return@onDrawBehind

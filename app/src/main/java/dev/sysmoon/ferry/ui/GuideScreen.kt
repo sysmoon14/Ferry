@@ -3,12 +3,7 @@
 package dev.sysmoon.ferry.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,8 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -59,14 +54,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Icon
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.ModalNavigationDrawer
-import androidx.tv.material3.NavigationDrawerItem
-import androidx.tv.material3.NavigationDrawerItemDefaults
-import androidx.tv.material3.NavigationDrawerScope
 import androidx.tv.material3.Text
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
@@ -95,7 +85,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.DateFormat
 import java.util.Date
-import androidx.tv.material3.rememberDrawerState
 
 const val FAVOURITES = "\u0000fav"
 const val ALL = "\u0000all"
@@ -542,39 +531,21 @@ fun GuideScreen(
                 ) {
                     items(rail, key = { it.key }) { entry ->
                         val isSelected = entry.key == effective
-                        ListItem(
-                            modifier = (if (isSelected) Modifier.focusRequester(railFocus) else Modifier)
-                                // Right goes into the group, like OK.
-                                .onPreviewKeyEvent { e ->
-                                    if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
-                                    if (e.type == KeyEventType.KeyDown) {
-                                        if (isSelected) focusContent(GuideFocus.Stay, false, entry.key)
-                                        else { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) }
-                                    }
-                                    true
-                                },
-                            selected = isSelected,
+                        // How many channels the group holds, so a 4-channel group and a 400-channel one look different.
+                        val count = when {
+                            entry.key == ALL -> (if (sky) skyCounts.values.sum() else total).takeIf { it > 0 }
+                            entry.key.startsWith(SKY_PREFIX) -> skyCounts[entry.key.removePrefix(SKY_PREFIX)]
+                            else -> groupCounts[entry.key]
+                        }
+                        GroupRow(
+                            entry.label, entry.icon, count, isSelected,
+                            if (isSelected) Modifier.focusRequester(railFocus) else Modifier,
+                            // Right goes into the group, like OK.
+                            onRight = {
+                                if (isSelected) focusContent(GuideFocus.Stay, false, entry.key)
+                                else { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) }
+                            },
                             onClick = { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) },
-                            leadingContent = if (entry.icon != null) ({ Icon(entry.icon, null, modifier = Modifier.size(20.dp)) }) else null,
-                            headlineContent = {
-                                Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                            },
-                            trailingContent = {
-                                // How many channels the group holds, so a 4-channel group and a 400-channel one look different.
-                                val count = when {
-                                    entry.key == ALL -> (if (sky) skyCounts.values.sum() else total).takeIf { it > 0 }
-                                    entry.key.startsWith(SKY_PREFIX) -> skyCounts[entry.key.removePrefix(SKY_PREFIX)]
-                                    else -> groupCounts[entry.key]
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (count != null) Text("%,d".format(count), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                    if (isSelected) Icon(FerryIcons.ChevronRight, null, tint = FerryColors.Gold, modifier = Modifier.padding(start = 6.dp).size(20.dp))
-                                }
-                            },
-                            colors = ferryListItemColors(),
-                            border = ferryListItemBorder(),
-                            shape = ferryListItemShape(),
-                            scale = ferryListItemScale(),
                         )
                     }
                 }
@@ -625,6 +596,39 @@ private fun NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester,
                 NavItem(item, item == current, shown, if (item == current) Modifier.focusRequester(menuFocus) else Modifier) { onEnter(item) }
             }
         }
+    }
+}
+
+/** A group in the group list. The highlight is drawn, not animated: it's where you are the moment you press. */
+@Composable
+private fun GroupRow(label: String, icon: ImageVector?, count: Int?, isSelected: Boolean, modifier: Modifier, onRight: () -> Unit, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val ink = if (isSelected) FerryColors.Gold else FerryColors.Text
+    Row(
+        modifier.fillMaxWidth().height(48.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { e ->
+                if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyDown) onRight()
+                true
+            }
+            .drawBehind {
+                val round = CornerRadius(12.dp.toPx())
+                if (focused) {
+                    val w = 2.dp.toPx()
+                    drawRoundRect(FerryColors.FocusFill, cornerRadius = round)
+                    drawRoundRect(FerryColors.Gold, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), round, Stroke(w))
+                } else if (isSelected) drawRoundRect(FerryColors.Navy, cornerRadius = round)
+            }
+            .semantics { selected = isSelected }
+            .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.padding(end = 12.dp).size(20.dp))
+        Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        if (count != null) Text("%,d".format(count), color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        if (isSelected) Icon(FerryIcons.ChevronRight, null, tint = FerryColors.Gold, modifier = Modifier.padding(start = 6.dp).size(20.dp))
     }
 }
 

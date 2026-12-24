@@ -36,7 +36,6 @@ import dev.sysmoon.ferry.ui.Section
 import dev.sysmoon.ferry.ui.FerryTheme
 import dev.sysmoon.ferry.ui.GuideReturn
 import dev.sysmoon.ferry.ui.GuideScreen
-import dev.sysmoon.ferry.ui.PROVIDER
 import dev.sysmoon.ferry.ui.VideoLayer
 import dev.sysmoon.ferry.ui.FootballScreen
 import dev.sysmoon.ferry.ui.FootballState
