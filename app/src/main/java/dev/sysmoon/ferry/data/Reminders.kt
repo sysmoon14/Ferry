@@ -347,7 +347,7 @@ class ReminderRules(
     private suspend fun lookAtFixtures() {
         val labels = settings.reminders.first().filter { it.fixtureId != null }.map { it.channelName }.toSet()
         val wanted = Competition.enabled(settings.competitions()).toSet() + Competition.entries.filter { it.label in labels }
-        follow(wanted.flatMap { c -> runCatching { football.fixtures(c, FootballData.today(), 7) }.getOrDefault(emptyList()) })
+        follow(wanted.flatMap { c -> runCatching { football.fixtures(c, FootballData.today(), FootballData.DAYS_AHEAD) }.getOrDefault(emptyList()) })
     }
 
     private fun listingChanges(): Flow<Unit> = callbackFlow {

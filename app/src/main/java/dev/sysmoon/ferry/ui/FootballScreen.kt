@@ -362,8 +362,8 @@ fun FootballScreen(state: FootballState, active: Boolean, onOpenPlayer: () -> Un
     }
 }
 
-/** How many days ahead are listed (from yesterday). */
-private const val DAYS = 14
+/** How many days are listed, counting from yesterday. */
+private const val DAYS = FootballData.DAYS_AHEAD + 1
 
 private fun dayOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
 

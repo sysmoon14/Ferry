@@ -373,6 +373,9 @@ class FootballData(http: OkHttpClient, private val cacheDir: File) {
         private val NO_SECONDS = Regex("""(T\d{2}:\d{2})Z$""")
 
         fun today(): LocalDate = LocalDate.now(ZoneId.systemDefault())
+
+        /** How far ahead matches are listed, and so reminded about. */
+        const val DAYS_AHEAD = 13
     }
 }
 

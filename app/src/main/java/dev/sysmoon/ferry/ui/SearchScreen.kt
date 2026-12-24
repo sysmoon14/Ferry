@@ -278,12 +278,14 @@ fun SearchScreen(state: SearchState, active: Boolean, onOpenPlayer: () -> Unit) 
                             state.finished = true
                         }),
                         modifier = Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { fieldFocused = it.isFocused }
-                            // The text box only lets Down out for a real remote's D-pad, not for a
-                            // phone app or anything else that sends the key: take it here for all of them.
+                            // The text box only lets Down and Right out for a real remote's D-pad, not for
+                            // a phone app or anything else that sends the key: take them here for all.
                             .onPreviewKeyEvent { e ->
-                                if (e.key != Key.DirectionDown) return@onPreviewKeyEvent false
-                                if (e.type == KeyEventType.KeyDown) {
-                                    if (typed && !current) state.finished = true else focusManager.moveFocus(FocusDirection.Down)
+                                if (e.key != Key.DirectionDown && e.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                                if (e.type == KeyEventType.KeyDown) when {
+                                    e.key == Key.DirectionRight -> focusManager.moveFocus(FocusDirection.Right)
+                                    typed && !current -> state.finished = true
+                                    else -> focusManager.moveFocus(FocusDirection.Down)
                                 }
                                 true
                             },
