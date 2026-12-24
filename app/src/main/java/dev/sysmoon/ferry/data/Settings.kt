@@ -147,12 +147,12 @@ class Settings(private val context: Context) {
     suspend fun competitions(): Set<String> = competitions.first()
     suspend fun setCompetitions(names: Set<String>) = store.edit { it[Keys.competitions] = names }
 
-    /** Channels that showed each competition before (competition name → channel ids, newest first). */
+    /** Streams that showed each competition before (competition name → [streamKey]s, newest first; channel ids from older versions). */
     suspend fun footballPicks(): Map<String, List<String>> =
         store.data.first()[Keys.footballPicks]?.let { runCatching { json.decodeFromString(picksSerializer, it) }.getOrNull() } ?: emptyMap()
-    suspend fun recordFootballPick(competition: String, channelId: String) = store.edit { p ->
+    suspend fun recordFootballPicks(competition: String, keys: List<String>) = store.edit { p ->
         val old = p[Keys.footballPicks]?.let { runCatching { json.decodeFromString(picksSerializer, it) }.getOrNull() } ?: emptyMap()
-        val list = (listOf(channelId) + old[competition].orEmpty().filterNot { it == channelId }).take(12)
+        val list = (keys + old[competition].orEmpty().filterNot { it in keys }).take(24)
         p[Keys.footballPicks] = json.encodeToString(picksSerializer, old + (competition to list))
     }
 
@@ -180,6 +180,22 @@ class Settings(private val context: Context) {
         val old = p[Keys.reminders]?.let { runCatching { json.decodeFromString(reminderList, it) }.getOrNull() } ?: emptyList()
         p[Keys.reminders] = json.encodeToString(reminderList, transform(old))
     }
+
+    /** "Every episode" and "every My teams match": what [ReminderRules] keeps the reminders above filled in from. */
+    val reminderRules: Flow<List<ReminderRule>> = store.data.map { it.rules() }
+    /** Changes reminders and rules together, so cancelling one showing can't race a rule putting it back. */
+    suspend fun editReminders(transform: (List<Reminder>, List<ReminderRule>) -> Pair<List<Reminder>, List<ReminderRule>>) = store.edit { p ->
+        val old = p[Keys.reminders]?.let { runCatching { json.decodeFromString(reminderList, it) }.getOrNull() } ?: emptyList()
+        val (reminders, rules) = transform(old, p.rules())
+        p[Keys.reminders] = json.encodeToString(reminderList, reminders)
+        p[reminderRulesKey] = json.encodeToString(ruleList, rules)
+    }
+    private fun Preferences.rules(): List<ReminderRule> =
+        this[reminderRulesKey]?.let { runCatching { json.decodeFromString(ruleList, it) }.getOrNull() } ?: emptyList()
+    private val reminderRulesKey = stringPreferencesKey("reminder_rules")
+    private val ruleList = kotlinx.serialization.builtins.ListSerializer(ReminderRule.serializer())
+    /** [resumeLastChannel] as it changes, for the switch in the TV's own Settings. */
+    val resumesLastChannel: Flow<Boolean> = store.data.map { it[Keys.resumeLastChannel] ?: true }
 
     /** Following another Ferry (Backup & sync → Keep in sync). */
     data class SyncState(val url: String?, val token: String?, val name: String?, val hash: String?, val lastAt: Long, val error: String?)

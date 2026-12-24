@@ -63,6 +63,7 @@ class AppGraph(val context: Context) {
     val sleep = dev.sysmoon.ferry.player.SleepTimer(scope) { player.stop() }
     val sync = dev.sysmoon.ferry.server.SyncManager(this)
     val football = dev.sysmoon.ferry.data.FootballData(http, context.cacheDir)
+    val reminderRules = dev.sysmoon.ferry.data.ReminderRules(settings, db, football, scope)
     val footballPicks = dev.sysmoon.ferry.data.FootballPicks(settings, player, scope)
     val matchFinder = dev.sysmoon.ferry.data.MatchFinder(db, settings, sky, footballPicks)
     /** True while Ferry's screen is showing (reminder pop-ups only appear then). */

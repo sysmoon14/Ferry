@@ -41,6 +41,7 @@ import dev.sysmoon.ferry.ui.FootballScreen
 import dev.sysmoon.ferry.ui.FootballState
 import dev.sysmoon.ferry.ui.ReminderPopup
 import dev.sysmoon.ferry.ui.SearchScreen
+import dev.sysmoon.ferry.ui.SearchState
 import dev.sysmoon.ferry.ui.SleepWarning
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.key.KeyEventType
@@ -60,8 +61,8 @@ enum class Screen { GUIDE, PLAYER, SETTINGS, SEARCH, FOOTBALL }
 
 /**
  * What's on screen, bottom to top. The guide is always at the bottom (it stays composed under
- * everything); Search, Settings and Sports sit on it; the player sits on the guide or on Sports
- * (so Back from a match stream returns to the match's stream list). Back pops one level.
+ * everything); Search, Settings and Sports sit on it; the player sits on the guide, Search or
+ * Sports (so Back from a match stream returns to the match's stream list). Back pops one level.
  */
 private class NavStack {
     var stack by mutableStateOf(listOf(Screen.GUIDE))
@@ -93,6 +94,7 @@ class MainActivity : ComponentActivity() {
     private var returnTo by mutableStateOf(GuideReturn.PLAYING)
 
     private val football = FootballState()
+    private val search = SearchState()
 
     private fun openPlayer() { nav.pushPlayer() }
 
@@ -175,8 +177,14 @@ class MainActivity : ComponentActivity() {
     /** The Sports screen, on [fixtureId]'s streams when given (deep link, fixture reminder). */
     private fun openFootball(fixtureId: String?) {
         football.pendingFixtureId = fixtureId
-        if (fixtureId != null) { football.fixture = null; football.candidates = null }
+        if (fixtureId != null) football.closeMatch()
         nav.open(Screen.FOOTBALL)
+    }
+
+    /** Search, empty and ready to type. Back from something played in it doesn't come through here, so that finds the results as they were. */
+    private fun openSearch() {
+        search.clear()
+        nav.open(Screen.SEARCH)
     }
 
     private fun savePlace() {
@@ -261,7 +269,7 @@ class MainActivity : ComponentActivity() {
                         }
                         // The remote's search key opens Search from any of the browsing screens.
                         if (e.key == Key.Search && screen != Screen.SEARCH && screen != Screen.PLAYER) {
-                            if (e.type == KeyEventType.KeyUp) nav.open(Screen.SEARCH)
+                            if (e.type == KeyEventType.KeyUp) openSearch()
                             return@onPreviewKeyEvent true
                         }
                         false
@@ -290,16 +298,17 @@ class MainActivity : ComponentActivity() {
                             returnTo = returnTo,
                             onOpenPlayer = { openPlayer() },
                             onOpenSettings = { nav.open(Screen.SETTINGS) },
-                            onOpenSearch = { nav.open(Screen.SEARCH) },
+                            onOpenSearch = { openSearch() },
                             onOpenFootball = { nav.open(Screen.FOOTBALL) },
                         )
                     }
                     // Secondary screens slide up over the guide and fade away again.
                     val enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 24 }
                     val exit = fadeOut(tween(150))
-                    AnimatedVisibility(visible = screen == Screen.SEARCH, enter = enter, exit = exit) {
-                        BackHandler { backToGuide(rail = true) }
-                        SearchScreen(onOpenPlayer = { nav.reset(); openPlayer() })
+                    // Kept composed under the player, so Back from something found returns to the results.
+                    AnimatedVisibility(visible = Screen.SEARCH in nav, enter = enter, exit = exit) {
+                        BackHandler(enabled = screen == Screen.SEARCH) { backToGuide(rail = true) }
+                        SearchScreen(search, active = screen == Screen.SEARCH, onOpenPlayer = { openPlayer() })
                     }
                     AnimatedVisibility(visible = screen == Screen.SETTINGS, enter = enter, exit = exit) {
                         BackHandler { backToGuide(rail = true) }
@@ -378,7 +387,8 @@ class MainActivity : ComponentActivity() {
         else {
             nav.reset(); openPlayer()
             lifecycleScope.launch {
-                if (!graph.player.play(PlayTarget.Id(r.channelId))) backToGuide(rail = true)
+                // The guide key as well: the id changes when the provider renames the channel.
+                if (!graph.player.play(PlayTarget.Id(r.channelId, tvgId = r.epgKey))) backToGuide(rail = true)
             }
         }
     }

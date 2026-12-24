@@ -22,14 +22,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.sysmoon.ferry.data.ChannelEntity
+import dev.sysmoon.ferry.data.Fixture
+import dev.sysmoon.ferry.data.ProgrammeEntity
 import dev.sysmoon.ferry.data.Reminder
+import dev.sysmoon.ferry.data.displayName
+import dev.sysmoon.ferry.graph
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.border
@@ -40,12 +49,14 @@ import androidx.compose.foundation.border
  */
 @Composable
 fun ReminderPopup(reminder: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit) {
+    val manager = LocalContext.current.graph.reminders
     val watch = remember { FocusRequester() }
     var secondsLeft by remember(reminder.key) { mutableStateOf(((reminder.start - System.currentTimeMillis()) / 1000).toInt()) }
     LaunchedEffect(reminder.key) {
+        val goesAt = manager.goesAt(reminder, 120_000)
         withFrameNanos { }
         runCatching { watch.requestFocus() }
-        while (secondsLeft > -120) {
+        while (System.currentTimeMillis() < goesAt) {
             delay(1_000)
             secondsLeft = ((reminder.start - System.currentTimeMillis()) / 1000).toInt()
         }
@@ -54,12 +65,7 @@ fun ReminderPopup(reminder: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     FerryDialog(
         onDismiss = onDismiss,
-        eyebrow = when {
-            secondsLeft > 90 -> "${if (reminder.fixtureId != null) "Kicks off" else "Starts"} in ${(secondsLeft + 30) / 60} min"
-            secondsLeft > 5 -> "${if (reminder.fixtureId != null) "Kicks off" else "Starts"} in ${secondsLeft} s"
-            reminder.fixtureId != null -> "Kicking off now"
-            else -> "Starting now"
-        },
+        eyebrow = startsIn(secondsLeft, reminder.fixtureId != null),
         eyebrowIcon = FerryIcons.Bell,
         title = reminder.title,
         subtitle = if (reminder.fixtureId != null) "Kick-off ${time.format(Date(reminder.start))}  ·  ${reminder.channelName}"
@@ -81,9 +87,11 @@ fun ReminderPopup(reminder: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit
  */
 @Composable
 fun ReminderBanner(reminder: Reminder, onExpired: () -> Unit, modifier: Modifier = Modifier) {
+    val manager = LocalContext.current.graph.reminders
     var secondsLeft by remember(reminder.key) { mutableStateOf(((reminder.start - System.currentTimeMillis()) / 1000).toInt()) }
     LaunchedEffect(reminder.key) {
-        while (secondsLeft > -45) {
+        val goesAt = manager.goesAt(reminder, 45_000)
+        while (System.currentTimeMillis() < goesAt) {
             delay(1_000)
             secondsLeft = ((reminder.start - System.currentTimeMillis()) / 1000).toInt()
         }
@@ -100,12 +108,7 @@ fun ReminderBanner(reminder: Reminder, onExpired: () -> Unit, modifier: Modifier
             androidx.tv.material3.Icon(FerryIcons.Bell, null, tint = FerryColors.Gold, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                when {
-                    secondsLeft > 90 -> "${if (match) "Kicks off" else "Starts"} in ${(secondsLeft + 30) / 60} min"
-                    secondsLeft > 5 -> "${if (match) "Kicks off" else "Starts"} in $secondsLeft s"
-                    match -> "Kicking off now"
-                    else -> "Starting now"
-                }.uppercase(),
+                startsIn(secondsLeft, match).uppercase(),
                 color = FerryColors.Gold, style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -114,6 +117,89 @@ fun ReminderBanner(reminder: Reminder, onExpired: () -> Unit, modifier: Modifier
         Text(reminder.channelName, color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(10.dp))
         Hint(if (match) "OK  find a stream   ·   Back  dismiss" else "OK  switch   ·   Back  dismiss")
+    }
+}
+
+/** "Starts in 2 min", "Starting now", or for a reminder that was late to be seen, "Started 12 min ago". */
+internal fun startsIn(seconds: Int, match: Boolean): String = when {
+    seconds > 90 -> "${if (match) "Kicks off" else "Starts"} in ${(seconds + 30) / 60} min"
+    seconds > 5 -> "${if (match) "Kicks off" else "Starts"} in $seconds s"
+    seconds > -90 -> if (match) "Kicking off now" else "Starting now"
+    else -> "${if (match) "Kicked off" else "Started"} ${(30 - seconds) / 60} min ago"
+}
+
+/**
+ * OK on a programme that's still to come: a reminder for this showing, or for every later one on
+ * the same channel. The same dialog takes either away again. [onClose] gets a line saying what was
+ * done, or null when nothing was.
+ */
+@Composable
+fun ReminderDialog(channel: ChannelEntity, programme: ProgrammeEntity, onClose: (String?) -> Unit) {
+    val graph = LocalContext.current.graph
+    val reminders by graph.reminders.reminders.collectAsState()
+    val rules by graph.reminderRules.rules.collectAsState()
+    val rule = remember(rules) { graph.reminderRules.ruleFor(channel, programme) }
+    val set = remember(reminders) { graph.reminders.has(channel, programme) }
+    val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    val at = time.format(Date(programme.start))
+    ReminderChoice(
+        programme.title, "$at – ${time.format(Date(programme.stop))}  ·  ${channel.displayName}",
+        one = when { !set -> "Remind me"; rule != null -> "Skip this one"; else -> "Remove reminder" },
+        every = if (rule != null) "Stop every episode" else "Every episode",
+        onOne = {
+            graph.reminders.set(channel, programme, !set)
+            if (set) "Reminder removed" else "Reminder set for $at on ${channel.displayName}"
+        },
+        onEvery = {
+            if (rule != null) { graph.reminderRules.remove(rule); "Reminders removed" }
+            else when (val n = graph.reminderRules.add(channel, programme)) {
+                0, 1 -> "Reminder set for every episode. Later ones join as they reach the guide"
+                else -> "Reminder set for every episode: $n in the guide so far"
+            }
+        },
+        onClose = onClose,
+    )
+}
+
+/** The same choice for a My teams match: this one, or every one. */
+@Composable
+fun MatchReminderDialog(f: Fixture, onClose: (String?) -> Unit) {
+    val graph = LocalContext.current.graph
+    val reminders by graph.reminders.reminders.collectAsState()
+    val rules by graph.reminderRules.rules.collectAsState()
+    val every = rules.any { it.teams }
+    val set = reminders.any { it.fixtureId == f.id }
+    val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    ReminderChoice(
+        f.title, "Kick-off ${time.format(Date(f.kickoff))}  ·  ${f.competition.label}",
+        one = when { !set -> "This match"; every -> "Skip this one"; else -> "Remove reminder" },
+        every = if (every) "Stop every match" else "Every My teams match",
+        onOne = { if (graph.reminders.toggleFixture(f)) "Reminder set, five minutes before kick-off" else "Reminder removed" },
+        onEvery = { graph.reminderRules.setTeams(!every); if (every) "Reminders removed" else "Reminder set for every My teams match" },
+        onClose = onClose,
+    )
+}
+
+@Composable
+private fun ReminderChoice(
+    title: String, subtitle: String, one: String, every: String,
+    onOne: suspend () -> String, onEvery: suspend () -> String, onClose: (String?) -> Unit,
+) {
+    val graph = LocalContext.current.graph
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.requestWhenReady() }
+    // The labels as they were when it opened: they mustn't flip over as it closes.
+    val labels = remember { one to every }
+    // Finished even if the dialog goes first; what was done is still reported.
+    // Once: a second press before it closes would undo the first.
+    var acted by remember { mutableStateOf(false) }
+    fun act(work: suspend () -> String) { if (acted) return; acted = true; graph.scope.launch { val said = work(); withContext(Dispatchers.Main) { onClose(said) } } }
+    FerryDialog(onDismiss = { onClose(null) }, eyebrow = "Reminder", eyebrowIcon = FerryIcons.Bell, title = title, subtitle = subtitle, width = 560.dp) {
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { act(onOne) }, colors = ferryButtonColors(), modifier = Modifier.focusRequester(first)) { Text(labels.first) }
+            Button(onClick = { act(onEvery) }, colors = ferryOutlinedButtonColorsAsButton(), border = ferrySecondaryButtonBorder()) { Text(labels.second) }
+        }
     }
 }
 

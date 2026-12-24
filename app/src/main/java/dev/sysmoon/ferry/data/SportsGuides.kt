@@ -49,6 +49,10 @@ object SportsGuides {
         "south africa" to "ZA", "hungary" to "HU", "romania" to "RO", "czech" to "CZ", "croatia" to "HR",
         "serbia" to "RS", "bulgaria" to "BG", "slovakia" to "SK", "slovenia" to "SI", "israel" to "IL", "cyprus" to "CY",
     )
+    /** All of those in one pattern (this runs once per channel, thousands of times over), and which wins when a name has two. */
+    private val COUNTRY_WORD = Regex("\\b(?:${COUNTRY_WORDS.keys.joinToString("|")})\\b")
+    private val COUNTRY_ORDER = COUNTRY_WORDS.keys.withIndex().associate { (i, w) -> w to i }
+
     /** Arabic-world broadcasters: "AR:" on these means Arabic, not Argentina. */
     private val ARABIC = Regex("""(?i)\b(bein|ssc|alkass|al kass|ad sports|abu dhabi|dubai sports|osn|shahid|arabic)\b""")
 
@@ -61,7 +65,7 @@ object SportsGuides {
         group?.let { g ->
             SUFFIX.find(g)?.groupValues?.get(1)?.uppercase()?.let { CODES[it] }?.let { return it }
             val lower = g.lowercase()
-            COUNTRY_WORDS.entries.firstOrNull { (w, _) -> Regex("\\b${Regex.escape(w)}\\b").containsMatchIn(lower) }?.let { return it.value }
+            COUNTRY_WORD.findAll(lower).map { it.value }.minByOrNull { COUNTRY_ORDER.getValue(it) }?.let { return COUNTRY_WORDS[it] }
         }
         return tvgId?.substringAfterLast('.', "")?.uppercase()?.let { CODES[it] }
     }
