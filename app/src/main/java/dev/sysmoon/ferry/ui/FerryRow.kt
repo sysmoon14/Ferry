@@ -22,6 +22,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -45,6 +50,7 @@ fun FerryRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val armed = remember { booleanArrayOf(false) }
     Row(
         modifier.fillMaxWidth().heightIn(min = if (supporting == null) 48.dp else 64.dp)
             .onFocusChanged { focused = it.isFocused }
@@ -57,6 +63,17 @@ fun FerryRow(
                 } else if (selected) drawRoundRect(FerryColors.Navy, cornerRadius = round)
             }
             .semantics { this.selected = selected }
+            // Holding OK opens a menu in its own window, which gets the release: left to itself, the
+            // clickable below then took the next press of OK for the end of that hold and ignored it.
+            .onPreviewKeyEvent { e ->
+                if (onLongClick == null || (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter)) return@onPreviewKeyEvent false
+                when {
+                    e.type == KeyEventType.KeyUp -> if (armed[0]) { armed[0] = false; onClick() }
+                    e.nativeKeyEvent.repeatCount == 0 -> armed[0] = true
+                    armed[0] -> { armed[0] = false; onLongClick() }
+                }
+                true
+            }
             .combinedClickable(interactionSource = null, indication = null, onLongClick = onLongClick, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

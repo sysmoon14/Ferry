@@ -85,6 +85,9 @@ fun streamKey(sourceId: Long, streamUrl: String): String =
     LIVE_STREAM.find(streamUrl)?.let { "$sourceId:x${it.groupValues[1]}" }
         ?: "$sourceId:${streamUrl.substringBefore('?')}"
 
+/** An address with the same [streamKey]: what is known of a chosen stream that isn't in the playlist just now. */
+fun streamOf(key: String): String = key.substringAfter(':').let { if (it.startsWith("x")) "/live/-/-/${it.drop(1)}" else it }
+
 private val LIVE_STREAM = Regex("""/live/[^/]+/[^/]+/([^/.?]+)""")
 
 val ChannelEntity.streamKey: String get() = streamKey(sourceId, streamUrl)

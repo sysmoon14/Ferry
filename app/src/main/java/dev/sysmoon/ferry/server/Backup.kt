@@ -4,11 +4,15 @@ import dev.sysmoon.ferry.AppGraph
 import dev.sysmoon.ferry.GuideJobs
 import dev.sysmoon.ferry.Logs
 import dev.sysmoon.ferry.data.BbcIplayer
+import dev.sysmoon.ferry.data.ChannelChoice
+import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.ChannelPrefs
 import dev.sysmoon.ferry.data.ChannelRepository
 import dev.sysmoon.ferry.data.MqttConfig
 import dev.sysmoon.ferry.data.SourceEntity
 import dev.sysmoon.ferry.data.SourceType
+import dev.sysmoon.ferry.data.streamKey
+import dev.sysmoon.ferry.data.streamOf
 import dev.sysmoon.ferry.needsLogin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -85,11 +89,15 @@ data class ExportChannel(
     val sortOrder: Int = Int.MAX_VALUE,
     /** Which of the playlist's channels with this name and guide ID it is, counting from 1. */
     val nth: Int = 1,
+    /** False: hidden or shown because its group is, not by hand. */
+    val own: Boolean = true,
+    /** Set, with no name, for a channel its playlist doesn't have just now: its id on the box the file is from. */
+    val id: String? = null,
 )
 
 /** A channel, in terms another box can find it by: ids are made from the source's own number, which differs. */
 @Serializable
-data class ExportRef(val source: Long, val name: String, val tvgId: String? = null, val nth: Int = 1)
+data class ExportRef(val source: Long, val name: String, val tvgId: String? = null, val nth: Int = 1, val id: String? = null)
 
 /** [stream] is played first for [channel]. */
 @Serializable
@@ -123,10 +131,9 @@ object Backup {
     suspend fun export(g: AppGraph, secrets: Boolean): FerryExport {
         val s = g.settings
         val hiddenGroups = s.hiddenGroups()
-        // Only choices that differ from what the group settings would give anyway.
-        val channels = g.db.channels().userPrefs()
-            .filter { it.favourite || it.sortOrder != Int.MAX_VALUE || it.hidden != (it.groupTitle != null && it.groupTitle in hiddenGroups) }
-            .map { ExportChannel(it.sourceId, it.name, it.tvgId, it.streamUrl, it.favourite, it.hidden, it.sortOrder, nth(it.id)) }
+        val choices = g.db.channels().allChoices()
+        val named = choices.map { it.channelId }.distinct().chunked(500).flatMap { g.db.channels().byIds(it) }.associateBy { it.id }
+        val channels = choices.map { exported(it, named[it.channelId], hiddenGroups) }
         val pins = s.pinnedStreams()
         val pinned = (pins.keys + pins.values).distinct().chunked(500).flatMap { g.db.channels().byIds(it) }
             .associate { it.id to ExportRef(it.sourceId, it.name, it.tvgId, nth(it.id)) }
@@ -153,11 +160,19 @@ object Backup {
                 guideComfortable = s.guideComfortable.first(),
             ),
             channels = channels,
-            picks = pins.mapNotNull { (row, stream) -> ExportPick(pinned[row] ?: return@mapNotNull null, pinned[stream] ?: return@mapNotNull null) }
-                .sortedBy { "${it.channel.source}|${it.channel.name}|${it.channel.tvgId}|${it.channel.nth}" },
+            picks = pins.map { (row, stream) -> ExportPick(pinned[row] ?: ExportRef(0, "", id = row), pinned[stream] ?: ExportRef(0, "", id = stream)) }
+                .sortedBy { "${it.channel.source}|${it.channel.name}|${it.channel.tvgId}|${it.channel.nth}|${it.channel.id}" },
         )
         return if (secrets) all else withoutLogins(all)
     }
+
+    /** One stored choice, about [channel], or about one its playlist doesn't have just now: that one is told by its stream. */
+    internal fun exported(c: ChannelChoice, channel: ChannelEntity?, hiddenGroups: Set<String>) = ExportChannel(
+        source = c.sourceId, name = channel?.name.orEmpty(), tvgId = channel?.tvgId,
+        streamUrl = if (channel?.streamKey == c.streamKey) channel.streamUrl else streamOf(c.streamKey),
+        favourite = c.favourite, hidden = c.hidden ?: (channel?.groupTitle != null && channel.groupTitle in hiddenGroups),
+        sortOrder = c.sortOrder, nth = nth(c.channelId), own = c.hidden != null, id = c.channelId.takeIf { channel == null },
+    )
 
     // ---------- Leaving logins out
 
@@ -192,10 +207,14 @@ object Backup {
                 mqtt = mqtt?.copy(username = "", password = ""),
                 skyOverrides = overrides,
             ),
-            channels = e.channels.map { it.copy(streamUrl = safeStreamUrl(it.streamUrl)) },
+            channels = e.channels.map { it.copy(name = safeName(it.name), streamUrl = safeStreamUrl(it.streamUrl)) },
+            picks = e.picks?.map { p -> p.copy(channel = p.channel.copy(name = safeName(p.channel.name)), stream = p.stream.copy(name = safeName(p.stream.name))) },
             leftOut = leftOut,
         )
     }
+
+    /** Older versions called a channel with no name by its address. */
+    private fun safeName(name: String) = name.takeUnless { "://" in it }.orEmpty()
 
     private val STREAM_NUMBER = Regex("""\d+:x\d+""")
     private val LIVE_STREAM = Regex("""/live/[^/]+/[^/]+/(\d+)(?![^/.?])""")
@@ -256,7 +275,8 @@ object Backup {
 
     /**
      * Pairs the playlists of [e] with the [existing] ones: the same server and login, or, where those
-     * were left out of the file, the same name (or the only one of its kind on both sides).
+     * were left out of the file (or that box doesn't have them either), the same name, or the only
+     * one of its kind on both sides.
      */
     internal fun plan(existing: List<SourceEntity>, e: FerryExport, mergeChanged: Boolean): Plan {
         val left = existing.toMutableList()
@@ -266,12 +286,10 @@ object Backup {
         for (src in e.sources) take(src, left.firstOrNull {
             it.type == src.type && src.url.isNotBlank() && sameUrl(it, src) && it.username.orEmpty() == src.username.orEmpty()
         })
-        if (!e.includesPasswords) {
-            val open = { e.sources.filter { it.ref !in found } }
-            for (src in open()) take(src, left.firstOrNull { it.type == src.type && it.name.equals(src.name, ignoreCase = true) && fits(it, src) })
-            for (src in open()) if (open().count { it.type == src.type } == 1) take(src, left.singleOrNull { it.type == src.type && fits(it, src) })
-        }
-        val ids = found.mapValues { (ref, old) -> updated(old, e.sources.first { it.ref == ref }, e.includesPasswords) }
+        val open = { e.sources.filter { it.ref !in found } }
+        for (src in open().filter { withoutLogin(e, it) }) take(src, left.firstOrNull { it.type == src.type && it.name.equals(src.name, ignoreCase = true) && fits(it, src) })
+        for (src in open().filter { withoutLogin(e, it) }) if (open().count { it.type == src.type } == 1) take(src, left.singleOrNull { it.type == src.type && fits(it, src) })
+        val ids = found.mapValues { (ref, old) -> e.sources.first { it.ref == ref }.let { updated(old, it, logins = !withoutLogin(e, it)) } }
         return Plan(
             ids = ids,
             add = e.sources.filter { it.ref !in found }.map { src ->
@@ -284,6 +302,13 @@ object Backup {
             remove = left,
             reload = ids.filter { (ref, new) -> mergeChanged || loadsDifferently(found.getValue(ref), new) }.values.map { it.id }.toSet(),
         )
+    }
+
+    /** Nobody has entered this one's login on the other box, or the file leaves them all out. Either way the one here stays. */
+    private fun withoutLogin(e: FerryExport, src: ExportSource) = !e.includesPasswords || when (src.type) {
+        SourceType.M3U -> src.url.isBlank()
+        SourceType.XTREAM -> src.url.isBlank() || src.username.isNullOrBlank()
+        SourceType.BBC -> false
     }
 
     /** A file without logins says nothing about this one's link, or says the same. */
@@ -313,25 +338,41 @@ object Backup {
         return ids.entries.associate { (ref, id) -> id to choices(id, byRef[ref].orEmpty()) }
     }
     private fun choices(id: Long, channels: List<ExportChannel>) =
-        channels.map { ChannelPrefs(idOf(id, it.tvgId, it.name, it.nth), it.favourite, it.hidden, it.sortOrder, it.streamUrl) }
+        channels.map { ChannelPrefs(it.id ?: idOf(id, it.tvgId, it.name, it.nth), it.favourite, it.hidden.takeIf { _ -> it.own }, it.sortOrder, it.streamUrl) }
 
     internal fun pins(picks: List<ExportPick>, ids: Map<Long, Long>): Map<String, String> {
-        fun id(r: ExportRef) = ids[r.source]?.let { idOf(it, r.tvgId, r.name, r.nth) }
+        fun id(r: ExportRef) = r.id ?: ids[r.source]?.let { idOf(it, r.tvgId, r.name, r.nth) }
         return picks.mapNotNull { p -> (id(p.channel) ?: return@mapNotNull null) to (id(p.stream) ?: return@mapNotNull null) }.toMap()
     }
 
     /**
      * Makes this device match [e]. Playlists already here are kept, and only downloaded again if the
      * provider has to be asked for something else: favourites and the like are applied where they are.
-     * [pressed]: somebody asked for it, so new playlists download straight away. Otherwise it is Keep in
-     * sync picking up a change: downloads wait until nothing is playing.
+     * Somebody asked for it, so new playlists download straight away.
      */
-    suspend fun import(g: AppGraph, e: FerryExport, pressed: Boolean = true): ImportResult = lock.withLock {
+    suspend fun import(g: AppGraph, e: FerryExport): ImportResult = lock.withLock {
+        requireUsable(g, e)
+        keep(g, e.from)
+        adopt(g, e, pressed = true)
+    }
+
+    /**
+     * Keep in sync picking up a change: downloads wait until nothing is playing. False, and nothing
+     * changes, if this box is no longer [following]: that can stop (or an import be undone) while
+     * the other box's setup is on its way.
+     */
+    suspend fun follow(g: AppGraph, e: FerryExport, following: suspend () -> Boolean): Boolean = lock.withLock {
+        if (!following()) return@withLock false
+        requireUsable(g, e)
+        if (!file(g, KEPT).exists()) keep(g, e.from)
+        adopt(g, e, pressed = false)
+        true
+    }
+
+    private suspend fun requireUsable(g: AppGraph, e: FerryExport) {
         require(e.ferryExport in 1..LOGINS_LEFT_OUT) { "Unsupported export version ${e.ferryExport}" }
         val here = g.db.sources().all().size
         require(e.sources.isNotEmpty() || here == 0) { "That setup has no playlists, so it would remove ${if (here == 1) "the one" else "all $here"} on this box. Nothing was changed" }
-        if (pressed || !file(g, KEPT).exists()) keep(g, e.from)
-        adopt(g, e, pressed)
     }
 
     private suspend fun adopt(g: AppGraph, e: FerryExport, pressed: Boolean): ImportResult {

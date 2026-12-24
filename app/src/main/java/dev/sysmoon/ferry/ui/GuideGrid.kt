@@ -409,7 +409,9 @@ fun GuideGrid(
     fun sideways(by: Int): Boolean {
         val channel = rows.getOrNull(grid.row) ?: return true
         val to = guideSideways(grid.programmes[channel.epgKey].orEmpty(), by, grid.time, grid.windowStart, WINDOW_MS, SLOT_MS)
-        if (to.windowStart in firstStart(channel)..lastStart || to.windowStart == grid.windowStart) shift(to.windowStart, to.time)
+        // Only the end being moved towards counts: another row (or "Go to an evening") may have gone past the other one.
+        val within = to.windowStart == grid.windowStart || if (by > 0) to.windowStart <= lastStart else to.windowStart >= firstStart(channel)
+        if (within) shift(to.windowStart, to.time)
         else if (by > 0) Unit
         else onBackToGroups() // as far back as it goes: the group list is that way too
         return true

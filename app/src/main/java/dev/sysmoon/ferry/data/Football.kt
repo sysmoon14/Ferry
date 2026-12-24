@@ -404,7 +404,7 @@ class FootballPicks(
                 }
                 watchedFor(WATCH_MS, on) { keys ->
                     settings.recordFootballPicks(f.competition.name, keys)
-                    dev.sysmoon.ferry.Logs.i("Football", "Remembered ${keys.first()} for ${f.competition.label} (${f.title})")
+                    dev.sysmoon.ferry.Logs.i("Football", "Remembered the channel for ${f.competition.label} (${f.title})")
                 }
             }
         }

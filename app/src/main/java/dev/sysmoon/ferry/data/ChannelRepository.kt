@@ -451,7 +451,7 @@ class ChannelRepository(
             }
             val now = System.currentTimeMillis()
             Logs.i(TAG, "${src.name}: ${stored.count} channels in ${now - started}ms")
-            db.sources().channelsDone(src.id, src.url, now, stored.count, timezone)
+            db.sources().channelsDone(src.id, src.url, now, stored.count, timezone, guideBy = now + guideRetryDelay(0))
             return stored.changed
         } catch (e: CancellationException) {
             throw e
@@ -525,7 +525,8 @@ class ChannelRepository(
             val hiddenGroups = settings.hiddenGroups()
             val gone = ChannelChoices.missing(choices, channels).map { it.channelId }
             val passed = ChannelChoices.passOn(choices, channels, gone.chunked(CHUNK).flatMap { dao.rowsOf(it) })
-            val applied = ChannelChoices.apply(channels, choices - passed.drop.toSet() + passed.save, hiddenGroups, merging)
+            val here = if (merging && choices.any { it.hidden == true }) dao.idsForSource(sourceId).toHashSet() else emptySet()
+            val applied = ChannelChoices.apply(channels, choices - passed.drop.toSet() + passed.save, hiddenGroups, merging, here)
             val merged = Duplicates.merge(applied.channels, merging)
             stored = db.withTransaction {
                 // Deleted while its playlist was downloading: writing now would leave channels for a
@@ -647,13 +648,9 @@ class ChannelRepository(
 
         private fun enc(s: String?) = URLEncoder.encode(s.orEmpty(), "UTF-8")
 
-        private val LOGIN_QUERY = Regex("(username|password)=[^&]*")
-        private val LOGIN_PATH = Regex("/(live|movie|series)/[^/]+/[^/]+/")
-
-        /** Never log or surface credentials in errors. */
-        fun redact(url: String) = url
-            .replace(LOGIN_QUERY, "$1=***")
-            .replace(LOGIN_PATH, "/$1/***/***/")
+        /** The server in [url], for logs and errors. A login can be anywhere else in it. */
+        fun redact(url: String): String =
+            url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@')
 
         private fun reason(e: Throwable) = e.message ?: e.javaClass.simpleName
 

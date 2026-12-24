@@ -11,8 +11,8 @@ class ChannelChoicesTest {
         ChannelEntity(id, 1, name, tvg, null, group, url(stream), stream, null, primaryId = primary, quality = quality)
     private fun choice(id: String, stream: Int, favourite: Boolean = false, hidden: Boolean? = null, order: Int = Int.MAX_VALUE) =
         ChannelChoice(1, "1:x$stream", id, favourite, hidden, order)
-    private fun apply(channels: List<ChannelEntity>, choices: List<ChannelChoice>, hiddenGroups: Set<String> = emptySet(), merging: Boolean = true) =
-        ChannelChoices.apply(channels, choices, hiddenGroups, merging)
+    private fun apply(channels: List<ChannelEntity>, choices: List<ChannelChoice>, hiddenGroups: Set<String> = emptySet(), merging: Boolean = true, here: Set<String> = emptySet()) =
+        ChannelChoices.apply(channels, choices, hiddenGroups, merging, here)
     /** The table after an edit, as [ChannelDao.apply] leaves it. */
     private fun List<ChannelChoice>.after(edit: ChannelChoices.Edit): List<ChannelChoice> {
         val rows = associateByTo(LinkedHashMap()) { it.streamKey to it.channelId }
@@ -102,6 +102,16 @@ class ChannelChoicesTest {
         assertFalse("each copy is its own channel without merging", apply(refreshed, choices, merging = false).channels[2].hidden)
     }
 
+    @Test fun aRefreshHidesNothingThatIsOnShow() {
+        // 0.8.3 hid one copy and let the other come back, and merging may have been off until now.
+        val hd = channel("hd", 2, "News One HD", tvg = "one.uk")
+        val refreshed = listOf(row[0], hd)
+        assertEquals("already on show", listOf(true, false), apply(refreshed, listOf(choice("fhd", 1, hidden = true)), here = setOf("fhd", "hd")).channels.map { it.hidden })
+        val starred = apply(refreshed, listOf(choice("fhd", 1, hidden = true), choice("hd", 2, favourite = true)))
+        assertEquals("a favourite, even one that has been away", listOf(true, false), starred.channels.map { it.hidden })
+        assertTrue(starred.edit.save.isEmpty())
+    }
+
     @Test fun showingAgainCoversEveryStreamAndOldChoices() {
         val hidden = emptyList<ChannelChoice>().after(ChannelChoices.hide(row, emptyList(), true)) + choice("former name", 2, hidden = true)
         val shown = hidden.after(ChannelChoices.hide(row, hidden, false))
@@ -155,6 +165,13 @@ class ChannelChoicesTest {
         val out = apply(listOf(channel("a", 1), channel("b", 2)), imported).channels
         assertTrue(out[0].favourite && !out[0].hidden && out[0].sortOrder == 4)
         assertTrue(out[1].hidden)
+    }
+
+    @Test fun aChoiceIsFoundFromItsStreamAlone() {
+        for (url in listOf(url(7), "http://tv.example/u/p/12?token=x", "bbc:bbc_one_london")) {
+            assertEquals(url, streamKey(1, url), streamKey(1, streamOf(streamKey(3, url)).also { assertFalse(it, "token" in it) }))
+        }
+        assertTrue("nothing chosen is nothing to keep", ChannelChoices.imported(1, listOf(ChannelPrefs("a", false, null, Int.MAX_VALUE, url(1)))).isEmpty())
     }
 
     @Test fun upgradeTellsHiddenChannelsFromHiddenGroups() {

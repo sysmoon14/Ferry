@@ -148,6 +148,17 @@ class RemindersTest {
         assertEquals(emptyList<Reminder>(), withFixtures(list, emptyList(), null, setOf("1", "2"), now))
     }
 
+    @Test fun cancellingOneSetByHandIsNotUndoneByARule() {
+        val fixtures = listOf(match("mine", now + 24 * hour), match("away", now + 48 * hour, "8", "2"))
+        val byHand = Reminder.of(fixtures[0]) // set first, then every match was asked for
+        val rules = skipping(listOf(everyMatch, rule), listOf(byHand))
+        assertEquals(listOf("away"), withFixtures(emptyList(), fixtures, rules[0], setOf("1", "2"), now).map { it.fixtureId })
+        assertEquals("a match is nothing to do with a programme", rule, rules[1])
+        val show = one("New: The Evening Show", now + 24 * hour)
+        assertEquals(listOf(show.showing), skipping(listOf(everyMatch, rule), listOf(show))[1].skipped)
+        assertEquals("nor is another programme", rule, skipping(listOf(rule), listOf(one("Film", now + hour))).single())
+    }
+
     @Test fun fixturesAreLookedAtJustBeforeAMatchIsDue() {
         assertEquals(6 * hour, nextFixtureLook(emptyList(), now))
         assertEquals(6 * hour, nextFixtureLook(listOf(one("Film", now + hour)), now))

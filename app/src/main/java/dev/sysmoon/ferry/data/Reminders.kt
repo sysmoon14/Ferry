@@ -136,9 +136,13 @@ internal fun withFixtures(old: List<Reminder>, fixtures: List<Fixture>, rule: Re
     return (kept + more).distinctBy { it.showing }.sortedBy { it.start }
 }
 
-/** [rules], remembering that the showings in [gone] were cancelled one at a time. */
+/**
+ * [rules], remembering that the showings in [gone] were cancelled one at a time. That goes for one
+ * set by hand too, if a rule would cover it: the rule would only bring it back.
+ */
 internal fun skipping(rules: List<ReminderRule>, gone: List<Reminder>): List<ReminderRule> = rules.map { rule ->
-    val mine = gone.filter { it.rule == rule.key }.map { it.showing }
+    fun covers(r: Reminder) = if (rule.teams) r.fixtureId != null else r.fixtureId == null && rule.covers(r.epgKey, r.title)
+    val mine = gone.filter { it.rule == rule.key || (it.rule == null && covers(it)) }.map { it.showing }
     if (mine.isEmpty()) rule else rule.copy(skipped = (rule.skipped + mine).distinct().takeLast(60))
 }
 

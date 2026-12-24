@@ -35,11 +35,13 @@ interface SourceDao {
     suspend fun write(source: SourceEntity)
 
     // ---- Results of a refresh. Only their own columns: the source may be edited meanwhile.
+    /** The guide comes next. [guideBy]: when to try it on its own, should Ferry be stopped before it's done. */
     @Query(
         """UPDATE sources SET lastRefreshed = :at, lastError = NULL, channelCount = :count, serverTimezone = COALESCE(:timezone, serverTimezone),
-           refusedCount = CASE WHEN url = :url THEN 0 ELSE refusedCount END WHERE id = :id"""
+           refusedCount = CASE WHEN url = :url THEN 0 ELSE refusedCount END, guideRetryAt = CASE WHEN guideRetryAt = 0 THEN :guideBy ELSE guideRetryAt END
+           WHERE id = :id"""
     )
-    suspend fun channelsDone(id: Long, url: String, at: Long, count: Int, timezone: String?)
+    suspend fun channelsDone(id: Long, url: String, at: Long, count: Int, timezone: String?, guideBy: Long)
 
     @Query("UPDATE sources SET lastError = :error WHERE id = :id")
     suspend fun channelsFailed(id: Long, error: String)
@@ -88,13 +90,8 @@ data class GroupSummary(val name: String, val count: Int)
 
 data class PlaylistOrderRow(val id: String, val groupTitle: String?)
 
-data class UserPrefRow(
-    val id: String, val sourceId: Long, val name: String, val tvgId: String?, val groupTitle: String?, val streamUrl: String,
-    val favourite: Boolean, val hidden: Boolean, val sortOrder: Int,
-)
-
 /** An imported choice (see [ChannelRepository.seedPrefs]). */
-data class ChannelPrefs(val id: String, val favourite: Boolean, val hidden: Boolean, val sortOrder: Int, val streamUrl: String)
+data class ChannelPrefs(val id: String, val favourite: Boolean, val hidden: Boolean?, val sortOrder: Int, val streamUrl: String)
 
 /** Ordering used everywhere a "channel list" is shown: favourites first, user order, then provider order. */
 // sourceId keeps each playlist together: otherwise two sources that both number from 1
@@ -172,14 +169,6 @@ interface ChannelDao {
            ORDER BY name COLLATE NOCASE LIMIT 300"""
     )
     fun observeHiddenChannels(): Flow<List<ChannelEntity>>
-
-    /** Every customised row, and those shown by hand (their group may be hidden). */
-    @Query(
-        """SELECT id, sourceId, name, tvgId, groupTitle, streamUrl, favourite, hidden, sortOrder FROM channels
-           WHERE favourite = 1 OR hidden = 1 OR sortOrder != 2147483647
-              OR id IN (SELECT channelId FROM channel_prefs WHERE hidden = 0)"""
-    )
-    suspend fun userPrefs(): List<UserPrefRow>
 
     /** Every row shown in lists (hidden groups included), for the match finder. */
     @Query("SELECT * FROM channels WHERE primaryId IS NULL")
@@ -314,6 +303,9 @@ interface ChannelDao {
     suspend fun groupSummary(): List<GroupSummary>
 
     // ---- The user's choices: kept in their own table, and copied to the rows the lists read
+    @Query("SELECT * FROM channel_prefs ORDER BY sourceId, streamKey, channelId")
+    suspend fun allChoices(): List<ChannelChoice>
+
     @Query("SELECT * FROM channel_prefs WHERE sourceId = :sourceId")
     suspend fun choices(sourceId: Long): List<ChannelChoice>
 

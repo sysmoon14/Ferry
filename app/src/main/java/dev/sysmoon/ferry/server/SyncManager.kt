@@ -111,7 +111,8 @@ class SyncManager(private val g: AppGraph) {
             val hash = fingerprint(export)
             if (hash != s.hash) {
                 Logs.i(TAG, "Settings changed on ${s.name}: applying")
-                Backup.import(g, export, pressed = false)
+                val done = Backup.follow(g, export) { g.settings.sync().let { it.url == url && it.token == s.token } }
+                if (!done) return status()
             }
             g.settings.setSyncResult(hash, null)
         } catch (e: Exception) {
@@ -128,11 +129,11 @@ class SyncManager(private val g: AppGraph) {
     private fun fingerprint(e: FerryExport): String {
         val index = e.sources.mapIndexed { i, src -> src.ref to i.toLong() }.toMap()
         fun remapKey(k: String) = "${index[k.substringBefore(':').toLongOrNull()]}:${k.substringAfter(':')}"
-        fun remap(r: ExportRef) = r.copy(source = index[r.source] ?: -1)
+        fun remap(r: ExportRef) = r.copy(source = index[r.source] ?: -1, id = null)
         val normal = e.copy(
             exportedAt = 0, from = "",
             sources = e.sources.map { it.copy(ref = index.getValue(it.ref)) },
-            channels = e.channels.map { it.copy(source = index[it.source] ?: -1) }
+            channels = e.channels.map { it.copy(source = index[it.source] ?: -1, id = null) }
                 .sortedWith(compareBy({ it.source }, { it.name }, { it.streamUrl })),
             settings = e.settings.copy(skyOverrides = e.settings.skyOverrides.mapValues { remapKey(it.value) }.toSortedMap()),
             picks = e.picks?.map { p -> p.copy(channel = remap(p.channel), stream = remap(p.stream)) },

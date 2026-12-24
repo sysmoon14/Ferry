@@ -23,9 +23,12 @@ object ChannelChoices {
     /**
      * [channels] as the playlist gives them, with the choices put back: a channel's own choice
      * first, else whether its group is hidden. The edit keeps the table up to date with ids and
-     * streams that changed, and with new copies of a channel hidden by hand.
+     * streams that changed, and with new copies of a channel hidden by hand: ones not among the ids
+     * [here] already. Those are on show, so a refresh is no reason to hide them.
      */
-    fun apply(channels: List<ChannelEntity>, choices: List<ChannelChoice>, hiddenGroups: Set<String>, merging: Boolean): Applied {
+    fun apply(
+        channels: List<ChannelEntity>, choices: List<ChannelChoice>, hiddenGroups: Set<String>, merging: Boolean, here: Set<String> = emptySet(),
+    ): Applied {
         val found = HashMap<String, ChannelChoice>()
         val save = ArrayList<ChannelChoice>()
         val drop = ArrayList<ChannelChoice>()
@@ -51,7 +54,7 @@ object ChannelChoices {
                 // Playlists with a new token in every URL would otherwise add a row per refresh.
                 if (moved != null) drop += moved
             }
-            if (merging) for (copy in newCopies(channels, found)) {
+            if (merging) for (copy in newCopies(channels, found, here)) {
                 val choice = (found[copy.id]?.of(copy) ?: none(copy)).copy(hidden = true)
                 found[copy.id] = choice
                 save += choice
@@ -67,13 +70,16 @@ object ChannelChoices {
     }
 
     /** Streams of a channel hidden by hand that carry no choice yet: a backup the provider added since. */
-    private fun newCopies(channels: List<ChannelEntity>, found: Map<String, ChannelChoice>): List<ChannelEntity> {
+    private fun newCopies(channels: List<ChannelEntity>, found: Map<String, ChannelChoice>, here: Set<String>): List<ChannelEntity> {
         val hidden = channels.filter { found[it.id]?.hidden == true && it.tvgId != null }
         if (hidden.isEmpty()) return emptyList()
         val guideIds = hidden.mapTo(HashSet()) { it.tvgId!!.trim().lowercase() }
         fun key(ch: ChannelEntity) = ch.tvgId!!.trim().lowercase() + "\u0000" + StreamQuality.matchKey(ch.name)
         val keys = hidden.mapTo(HashSet()) { key(it) }
-        return channels.filter { it.tvgId != null && found[it.id]?.hidden == null && it.tvgId.trim().lowercase() in guideIds && key(it) in keys }
+        return channels.filter {
+            it.tvgId != null && it.id !in here && found[it.id].let { own -> own == null || (own.hidden == null && !own.placed) } &&
+                it.tvgId.trim().lowercase() in guideIds && key(it) in keys
+        }
     }
 
     /**
@@ -142,7 +148,7 @@ object ChannelChoices {
 
     /** Imported choices ([seedPrefs][ChannelRepository.seedPrefs]) as rows for the table. */
     fun imported(sourceId: Long, prefs: List<ChannelPrefs>): List<ChannelChoice> =
-        prefs.map { ChannelChoice(sourceId, streamKey(sourceId, it.streamUrl), it.id, it.favourite, it.hidden, it.sortOrder) }
+        prefs.map { ChannelChoice(sourceId, streamKey(sourceId, it.streamUrl), it.id, it.favourite, it.hidden, it.sortOrder) }.filterNot { it.blank }
 
     // ---- Groups
 

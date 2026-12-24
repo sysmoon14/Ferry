@@ -1,5 +1,7 @@
 package dev.sysmoon.ferry.server
 
+import dev.sysmoon.ferry.data.ChannelChoice
+import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.ChannelRepository
 import dev.sysmoon.ferry.data.MqttConfig
 import dev.sysmoon.ferry.data.SourceEntity
@@ -146,6 +148,46 @@ class BackupTest {
         val plan = Backup.plan(here.take(1), Backup.withoutLogins(other), mergeChanged = false)
         assertEquals(1, plan.add.size)
         assertEquals(listOf(1L), plan.remove.map { it.id })
+    }
+
+    // ---- Every stored choice travels, whatever the playlist holds just now
+
+    private fun choice(id: String, key: String, favourite: Boolean = false, hidden: Boolean? = null) = ChannelChoice(7, key, id, favourite, hidden)
+    private val one = ChannelEntity("abc-2", 7, "One", "one.uk", null, "Kids", "http://tv.example/live/u/p/5001.ts", 0, null, hidden = true)
+
+    @Test
+    fun aFavouriteHiddenWithItsGroupIsNotHiddenByHand() {
+        val withGroup = Backup.exported(choice("abc-2", "7:x5001", favourite = true), one, setOf("Kids"))
+        assertEquals(ExportChannel(7, "One", "one.uk", one.streamUrl, favourite = true, hidden = true, nth = 2, own = false), withGroup)
+        assertNull(Backup.prefs(full.copy(channels = listOf(withGroup)), mapOf(7L to 1L)).getValue(1).single().hidden)
+        val byHand = Backup.exported(choice("abc-2", "7:x5001", hidden = true), one, setOf("Kids"))
+        assertEquals(true, Backup.prefs(full.copy(channels = listOf(byHand)), mapOf(7L to 1L)).getValue(1).single().hidden)
+    }
+
+    @Test
+    fun aFavouriteItsPlaylistHasLostIsKept() {
+        val lost = Backup.exported(choice("abc", "7:x5001", favourite = true), null, emptySet())
+        val back = Backup.prefs(full.copy(channels = listOf(lost)), mapOf(7L to 7L)).getValue(7).single()
+        assertEquals("undone on the same box", "abc" to streamKey(7, one.streamUrl), back.id to streamKey(7, back.streamUrl))
+        val inLogin = Backup.withoutLogins(full.copy(channels = listOf(Backup.exported(choice("abc", "7:http://tv.example/s3cretuser/s3cretpass/1", favourite = true), null, emptySet()))))
+        assertFalse(json.encodeToString(FerryExport.serializer(), inLogin).contains("s3cret"))
+    }
+
+    @Test
+    fun aChannelNamedByItsAddressIsNotInAnExportWithoutPasswords() {
+        val url = "http://tv.example/s3cretuser/s3cretpass/12"
+        val shared = Backup.withoutLogins(full.copy(channels = listOf(ExportChannel(8, url, null, url, favourite = true)), picks = listOf(ExportPick(ExportRef(8, url), ExportRef(8, url)))))
+        assertFalse(json.encodeToString(FerryExport.serializer(), shared).contains("s3cret"))
+    }
+
+    @Test
+    fun aBoxStillWithoutItsLoginDoesNotTakeOursAway() {
+        // Everything else in the file is complete: that box was set up from a backup without passwords.
+        val waiting = full.copy(sources = listOf(full.sources[0].copy(username = null, password = null, epgUrl = null), full.sources[1].copy(url = ""), full.sources[2]))
+        val plan = Backup.plan(here, waiting, mergeChanged = false)
+        assertTrue(plan.add.isEmpty() && plan.remove.isEmpty() && plan.reload.isEmpty())
+        assertEquals("s3cretuser" to here[0].epgUrl, plan.ids.getValue(7).let { it.username to it.epgUrl })
+        assertEquals(here[1].url, plan.ids.getValue(8).url)
     }
 
     // ---- What else travels

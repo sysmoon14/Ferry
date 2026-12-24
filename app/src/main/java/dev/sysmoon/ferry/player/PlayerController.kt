@@ -207,15 +207,7 @@ class PlayerController(
                 }
                 // Mid-stream stall: it was playing, then buffers and never comes back.
                 stallJob?.cancel()
-                if (playbackState == Player.STATE_BUFFERING && live && streamStarted) {
-                    val id = _state.value.stream?.id
-                    // On the main thread: ExoPlayer may only be touched there (reading its state from a
-                    // background thread crashed Ferry when a stream hung).
-                    stallJob = scope.launch(Dispatchers.Main) {
-                        delay(MID_STALL_TIMEOUT_MS)
-                        if (player.playbackState == Player.STATE_BUFFERING && _state.value.stream?.id == id) reconnect("stalled")
-                    }
-                }
+                if (playbackState == Player.STATE_BUFFERING && live && streamStarted) watchStall()
                 sync()
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -597,6 +589,9 @@ class PlayerController(
      */
     fun zap(delta: Int) {
         scope.launch {
+            // A skip still gathering its presses would bring this channel's recording back over the new one.
+            skipJob?.cancel()
+            _skippingTo.value = null
             zapPresses += delta
             zapJob?.cancel()
             zapJob = scope.launch {
@@ -611,10 +606,17 @@ class PlayerController(
                 playJob?.cancel()
                 pausedLive = null
                 carriedOn = false
+                zapJob = null // the pressing is over; see [landed]
                 playJob = scope.launch { play(channel, zapScope, ready = found) }
             }
         }
     }
+
+    /**
+     * A channel (or another go at the same one) has reached the player. That ends the run, unless
+     * channel up or down has been pressed again since: that press is still on its way.
+     */
+    private fun landed() { if (zapJob?.isActive != true) endZap() }
 
     /** The run of presses is over: tuned, or something else was chosen. */
     private fun endZap() {
@@ -695,7 +697,7 @@ class PlayerController(
         // BBC iPlayer channels store candidate service ids; fetch a current stream URL each play.
         val uri = if (BbcIplayer.isBbc(stream.streamUrl)) {
             _state.value = state(PlaybackState.BUFFERING)
-            endZap()
+            landed()
             when (val r = withContext(Dispatchers.IO) { bbc.resolve(stream.streamUrl) }) {
                 is BbcIplayer.Resolved.Ok -> r.url
                 is BbcIplayer.Resolved.Failed -> {
@@ -709,7 +711,7 @@ class PlayerController(
         // drive the state. Setting BUFFERING afterwards could overwrite a PLAYING event that
         // already arrived, leaving the status stuck on "buffering" (seen with BBC iPlayer).
         _state.value = state(PlaybackState.BUFFERING)
-        endZap() // the card goes on showing the same channel, now from the state
+        landed() // the card goes on showing the same channel, now from the state
         withContext(Dispatchers.Main) {
             player.setMediaItem(
                 MediaItem.Builder()
@@ -721,12 +723,30 @@ class PlayerController(
             player.playWhenReady = true
             sync()
         }
-        // Some dead streams never error, they just buffer forever. Give up on them too.
-        if (streams.size > 1) {
-            watchdog = scope.launch(Dispatchers.Main) {
-                delay(STALL_TIMEOUT_MS)
-                if (!streamStarted && _state.value.stream?.id == stream.id) reconnect("didn't start")
-            }
+        watchStart()
+    }
+
+    // Both on the main thread: ExoPlayer may only be touched there (reading its state from a
+    // background thread crashed Ferry when a stream hung). A paused stream isn't expected to play,
+    // so it isn't given up on; [resume] starts the wait again.
+
+    /** Some dead streams never error, they just buffer forever. Gives up on them too, if there is another to try. */
+    private fun watchStart() {
+        watchdog?.cancel()
+        if (streams.size <= 1) return
+        val id = _state.value.stream?.id
+        watchdog = scope.launch(Dispatchers.Main) {
+            delay(STALL_TIMEOUT_MS)
+            if (!streamStarted && player.playWhenReady && _state.value.stream?.id == id) reconnect("didn't start")
+        }
+    }
+
+    private fun watchStall() {
+        stallJob?.cancel()
+        val id = _state.value.stream?.id
+        stallJob = scope.launch(Dispatchers.Main) {
+            delay(MID_STALL_TIMEOUT_MS)
+            if (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && _state.value.stream?.id == id) reconnect("stalled")
         }
     }
 
@@ -813,7 +833,6 @@ class PlayerController(
             if (scope != null) follow(scope)
             val length = programme.stop - programme.start
             val base = (offsetMs.coerceIn(0, (length - 60_000).coerceAtLeast(0)) / 60_000) * 60_000
-            catchupBase = base
             val tz = db.sources().get(stream.sourceId)?.serverTimezone
             val url = XtreamClient.timeshiftUrl(stream.streamUrl, programme.start + base, programme.stop, tz)
             if (url == null) {
@@ -821,8 +840,10 @@ class PlayerController(
                 return@launch
             }
             catchupSince = android.os.SystemClock.elapsedRealtime()
-            _state.update { NowPlaying(channel, programme, null, PlaybackState.BUFFERING, catchup = true, notice = notice) }
             withContext(Dispatchers.Main) {
+                // Together: until the new recording is set, the player's position is still the old one's.
+                catchupBase = base
+                _state.update { NowPlaying(channel, programme, null, PlaybackState.BUFFERING, catchup = true, notice = notice) }
                 player.setMediaItem(MediaItem.Builder().setUri(url).setMediaId("${channel.id}@${programme.start}+$base").build())
                 player.prepare()
                 player.playWhenReady = true
@@ -1044,7 +1065,10 @@ class PlayerController(
             carryOnFromArchive(System.currentTimeMillis() - held.at, player.isLoading) && canCatchUp(channel, programme)
         ) {
             startCatchUp(channel, programme, offsetMs = held.at - programme.start, notice = "Carrying on from where you paused", carryOn = true)
-        } else player.play()
+        } else {
+            player.play()
+            if (!s.catchup && player.playbackState == Player.STATE_BUFFERING) { if (streamStarted) watchStall() else watchStart() }
+        }
     }
 
     private suspend fun programmesFor(channel: ChannelEntity): Pair<ProgrammeEntity?, ProgrammeEntity?> {

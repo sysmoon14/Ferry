@@ -45,6 +45,14 @@ class ParserTest {
         assertEquals("Fallback Name", entries[3].name)
     }
 
+    @Test fun aChannelWithoutANameIsNotCalledByItsAddress() {
+        fun name(url: String) = M3uParser.entry("#EXTINF:-1,", url, null).name
+        assertEquals("Channel 12", name("http://tv.example/me/secret/12"))
+        assertEquals("Channel 7", name("http://tv.example/live/me/secret/7.ts?token=x"))
+        assertEquals("No name", name("http://tv.example/play/secret"))
+        assertEquals("No name", name("http://tv.example/live.php?user=me&stream=1"))
+    }
+
     @Test fun parsesXmltvTimes() {
         assertEquals(1_793_390_400_000L, XmltvTime.parse("20261030200000 +0000"))
         assertEquals(1_793_386_800_000L, XmltvTime.parse("20261030200000 +0100"))

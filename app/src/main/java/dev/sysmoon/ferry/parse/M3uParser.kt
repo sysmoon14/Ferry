@@ -40,13 +40,17 @@ object M3uParser {
         }
     }
 
+    /** The address itself can hold a login, and names end up in Home Assistant, backups and the log. */
+    private fun nameless(url: String): String =
+        url.substringBefore('?').substringAfterLast('/').substringBefore('.').takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let { "Channel $it" } ?: "No name"
+
     internal fun entry(info: String, url: String, extGroup: String?): M3uEntry {
         val attrs = attr.findAll(info).associate { it.groupValues[1].lowercase() to it.groupValues[2].trim() }
         // Name is everything after the first comma once quoted attributes are removed,
         // so commas inside group-title="A, B" or in the name itself are handled.
         val name = attr.replace(info, "").substringAfter(',', "").trim()
         return M3uEntry(
-            name = name.ifBlank { attrs["tvg-name"]?.takeIf { it.isNotBlank() } ?: url },
+            name = name.ifBlank { attrs["tvg-name"]?.takeIf { it.isNotBlank() } ?: nameless(url) },
             url = url,
             tvgId = attrs["tvg-id"]?.takeIf { it.isNotBlank() },
             tvgName = attrs["tvg-name"]?.takeIf { it.isNotBlank() },
