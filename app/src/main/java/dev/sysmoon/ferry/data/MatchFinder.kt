@@ -355,7 +355,7 @@ class MatchFinder(
         const val COMPETITION_ONLY = 42
 
         /** Channels anyone can watch, by Sky's names for them. */
-        private val FREE_TO_AIR = Regex("""^(BBC (One|Two|Three|Scotland|ALBA)|ITV1?|ITV4|STV|UTV|S4C|Channel [45]|5|TG4|RT\u00c9? ?(One|2)|Virgin Media (One|Two))( HD|\b)""", RegexOption.IGNORE_CASE)
+        val FREE_TO_AIR = Regex("""^(BBC (One|Two|Three|Scotland|ALBA)|ITV1?|ITV4|STV|UTV|S4C|Channel [45]|5|TG4|RT\u00c9? ?(One|2)|Virgin Media (One|Two))( HD|\b)""", RegexOption.IGNORE_CASE)
 
         /**
          * What a channel's own name says about [f], and why: providers rename event channels on match

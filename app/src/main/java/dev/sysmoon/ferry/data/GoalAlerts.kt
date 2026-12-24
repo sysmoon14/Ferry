@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -49,8 +50,41 @@ internal fun goalBetween(before: Fixture, after: Fixture, myTeams: Set<String>):
     return Goal(after, team.id in myTeams, team, told?.let { it.scorer + when { it.own -> " (own goal)"; it.penalty -> " (pen)"; else -> "" } }, told?.minute, ruledOut)
 }
 
+/** What a guide calls a match when it doesn't say which. */
+private val VAGUE = Regex(" (?:football|soccer|futbol|fussball|calcio|live|match|matchday|super sunday|snf|mnf|fnf|derby|sport|sports) ")
+private val NOTHING_KNOWN = Regex("^ (?:no|tba|tbc|to be|unknown|programme|program) ")
+
 /**
- * Says when there's a goal in one of My teams' matches while something else is on. Off until it's
+ * Whether [f] could be what's on. The picture is usually a while behind the score, so a goal must
+ * never be said over the match itself: only something that is clearly another programme counts as
+ * not being it.
+ */
+internal fun mayBeWatching(f: Fixture, on: NowPlaying): Boolean {
+    val channel = on.channel ?: return false
+    val sides = TeamNames.Sides(TeamNames.aliases(f.home), TeamNames.aliases(f.away))
+    val names = listOfNotNull(channel, on.stream).map { TeamNames.normalise(it.name) }
+    if (names.any { sides.named(it) { true } != TeamNames.Sides.NONE }) return true
+    val sports = listOfNotNull(channel, on.stream).any { TeamNames.isSportsChannel(it) || MatchFinder.FREE_TO_AIR.containsMatchIn(it.name) || MatchFinder.FREE_TO_AIR.containsMatchIn(it.displayName) }
+    val p = on.now ?: return sports
+    if (MatchFinder.listingScore(f, p, sides, onlyGame = false) > 0) return true
+    val c = f.competition
+    val title = TeamNames.normalise(p.title)
+    val text = title + TeamNames.normalise(p.description.orEmpty())
+    if (TeamNames.otherSportNorm(title, c)) return false
+    // Its opponents may go by a name that isn't known here.
+    if (sides.named(title) { true } != TeamNames.Sides.NONE) return true
+    val during = p.start <= f.kickoff + 15 * 60_000L && p.stop > f.kickoff
+    if (during && sides.named(text) { c.isNamed(text) } != TeamNames.Sides.NONE) return true
+    if (TeamNames.isMagazineShow(title) || names.any { " news " in it || TeamNames.otherSportNorm(it, c) }) return false
+    // Two other teams.
+    if (TeamNames.hasVersus(text)) return false
+    if (c.isNamed(text) || c.isHinted(title)) return true
+    return sports && (VAGUE.containsMatchIn(title) || NOTHING_KNOWN.containsMatchIn(title) || title in names)
+}
+
+/**
+ * Says when there's a goal in one of My teams' matches while something else is on, and never when
+ * that match is, or may be, what's being watched or was a few minutes ago. Off until it's
  * turned on, and nothing is asked for unless Ferry is on screen. Then each competition is looked at
  * once, and again every minute only while one of My teams is playing in it.
  */
@@ -67,9 +101,25 @@ class GoalAlerts(
     val waiting: StateFlow<List<Goal>> = _waiting.asStateFlow()
     fun shown(goal: Goal) = _waiting.update { list -> list.filterNot { it === goal } }
 
+    /** What has been on, and when: the last few minutes' worth. */
+    private class Spell(val on: NowPlaying, val from: Long, var to: Long = Long.MAX_VALUE)
+    private val spells = ArrayDeque<Spell>()
+
     private data class Wanted(val on: Boolean, val teams: Set<String>, val competitions: Set<String>)
 
     init {
+        scope.launch {
+            player.state.distinctUntilChangedBy { listOf(it.channel?.id, it.stream?.id, it.now?.start, it.now?.title) }.collect { on ->
+                val now = System.currentTimeMillis()
+                synchronized(spells) {
+                    spells.lastOrNull()?.to = now
+                    spells.removeAll { now - it.to > LATELY_MS }
+                    spells += Spell(on, now)
+                }
+                // Over to the match with the note still up: it goes before it's read.
+                _waiting.update { list -> list.filterNot { isWatching(it.fixture, on) } }
+            }
+        }
         scope.launch {
             combine(settings.goalAlerts, settings.myTeams, settings.competitions, visible) { on, teams, comps, seen -> Wanted(on && seen && teams.isNotEmpty(), teams, comps) }
                 .distinctUntilChanged().collectLatest { w ->
@@ -122,7 +172,10 @@ class GoalAlerts(
     }
 
     private fun tell(goal: Goal) {
-        if (isWatching(goal.fixture, player.state.value)) return // the picture is a little behind the score: don't spoil it
+        if (watchedLately(goal.fixture)) {
+            Logs.i("Football", "Not said, as it may be what's on: ${goal.fixture.title}")
+            return
+        }
         Logs.i("Football", "${if (goal.ruledOut) "Ruled out" else "Goal"}: ${goal.score}")
         // Only the latest word on a match.
         _waiting.update { list -> list.filterNot { it.fixture.id == goal.fixture.id } + goal }
@@ -130,17 +183,22 @@ class GoalAlerts(
         scope.launch { delay(WAIT_MS); shown(goal) }
     }
 
-    private fun isWatching(f: Fixture, on: NowPlaying): Boolean {
-        val channel = on.channel ?: return false
-        if (picks.isShowing(f, channel.id)) return true
-        val sides = TeamNames.Sides(TeamNames.aliases(f.home), TeamNames.aliases(f.away))
-        return on.now?.let { MatchFinder.listingScore(f, it, sides, onlyGame = false) >= MatchFinder.ONE_TEAM } == true ||
-            sides.named(TeamNames.normalise(channel.name)) { true } == TeamNames.Sides.BOTH
+    /** It's on, or was until a few minutes ago: whoever goes back to it hasn't seen what has happened since. */
+    private fun watchedLately(f: Fixture): Boolean {
+        if (isWatching(f, player.state.value)) return true
+        val now = System.currentTimeMillis()
+        // Passing it on the way through the channels isn't watching.
+        return synchronized(spells) { spells.toList() }.any { now - it.to <= LATELY_MS && minOf(it.to, now) - it.from >= WATCHED_MS && isWatching(f, it.on) }
     }
+
+    private fun isWatching(f: Fixture, on: NowPlaying): Boolean =
+        listOfNotNull(on.channel?.id, on.stream?.id).any { picks.isShowing(f, it) } || mayBeWatching(f, on)
 
     private companion object {
         const val START_MS = 15_000L
         const val NEAR_MS = 60_000L
+        const val LATELY_MS = 5 * 60_000L
+        const val WATCHED_MS = 20_000L
         const val WAIT_MS = 60_000L
         const val STALE_MS = 4 * 60_000L
         const val REST_MS = 3 * 3_600_000L

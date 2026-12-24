@@ -171,7 +171,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SettingRow(
                     icon = FerryIcons.Football,
                     title = "Goal alerts: ${if (goalAlerts) "On" else "Off"}",
-                    detail = if (noTeams) "For My teams: choose your clubs in Sports first" else "A small note when there's a goal in a My teams match",
+                    detail = if (noTeams) "For My teams: choose your clubs in Sports first" else "A small note when there's a goal in a My teams match you're not watching",
                 ) { scope.launch { graph.settings.setGoalAlerts(!goalAlerts) } }
                 SettingRow(
                     icon = FerryIcons.Play,

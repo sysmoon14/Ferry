@@ -55,4 +55,35 @@ class GoalAlertsTest {
         assertEquals(1, f.goals.size)
         assertEquals("R. James (own goal)", goalBetween(look("in", 0, 0), f, mine)!!.scorer)
     }
+
+    private fun on(channel: String, title: String?, about: String? = null, group: String = "UK | Entertainment", from: Int = 0, minutes: Int = 120): dev.sysmoon.ferry.player.NowPlaying {
+        val f = look("in", 0, 0)
+        return dev.sysmoon.ferry.player.NowPlaying(
+            channel = ChannelEntity(id = "c", sourceId = 1, name = channel, tvgId = "c", logo = null, groupTitle = group, streamUrl = "", position = 0, number = null),
+            now = title?.let { ProgrammeEntity(channelKey = "c", start = f.kickoff + from * 60_000L, stop = f.kickoff + (from + minutes) * 60_000L, title = it, description = about, sourceId = 1) },
+        )
+    }
+    private fun quiet(on: dev.sysmoon.ferry.player.NowPlaying) = mayBeWatching(look("in", 0, 0), on)
+
+    @Test fun neverOverTheMatchItself() {
+        for (o in listOf(
+            on("Sky Sports Main Event", "Live PL: Liverpool v Chelsea", from = -30),
+            on("Sky Sports Main Event", "Live Premier League", "Liverpool take on Chelsea at Anfield."),
+            on("TNT Sports 1", "Live Premier League Football"), on("TNT Sports 1", "Live: Premier League", from = 60, minutes = 60),
+            on("Sky Sports Premier League", "Super Sunday"), on("Sky Sports Football", "Live Football"),
+            on("Sky Sports Main Event", null), on("ITV1 HD", null), on("beIN Sports 1", "No information available"), on("DAZN 1", "DAZN 1"),
+            on("Event 14: Liverpool vs Chelsea", null, group = "PPV"), on("LIVERPOOL FC 1080p", "Something"),
+            on("NBC Sports", "Liverpool v The Pensioners"), on("BBC One", "Match of the Day Live", "FA Cup or Premier League action."),
+        )) assertTrue("${o.channel?.name}: ${o.now?.title}", quiet(o))
+    }
+
+    @Test fun butOverAnythingThatClearlyIsnt() {
+        for (o in listOf(
+            on("BBC One", "EastEnders"), on("Film4", "The Italian Job"), on("CBeebies", null, group = "UK | Kids"),
+            on("Sky Sports Main Event", "Live PL: Arsenal v Everton"), on("TNT Sports 2", "Live Premier League", "Arsenal v Everton at the Emirates."),
+            on("Sky Sports F1", "Live Formula 1"), on("Sky Sports Cricket", "Live Test Cricket"), on("Sky Sports News", "Sports Desk"),
+            on("TNT Sports 4", "Marc Marquez: More Than A Comeback"), on("BBC One", "BBC News at Six", "The headlines from Liverpool.", from = 180, minutes = 30),
+        )) assertFalse("${o.channel?.name}: ${o.now?.title}", quiet(o))
+        assertFalse(mayBeWatching(look("in", 0, 0), dev.sysmoon.ferry.player.NowPlaying()))
+    }
 }
