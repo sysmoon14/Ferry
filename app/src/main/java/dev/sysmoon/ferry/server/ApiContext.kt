@@ -1,6 +1,7 @@
 package dev.sysmoon.ferry.server
 
 import dev.sysmoon.ferry.AppGraph
+import dev.sysmoon.ferry.CommandResult
 import dev.sysmoon.ferry.data.BbcIplayer
 import dev.sysmoon.ferry.data.Competition
 import dev.sysmoon.ferry.data.Fixture
@@ -11,9 +12,11 @@ import dev.sysmoon.ferry.data.PopularNow
 import dev.sysmoon.ferry.data.SkyLineup
 import dev.sysmoon.ferry.data.SourceType
 import dev.sysmoon.ferry.data.epgKey
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.parseAuthorizationHeader
+import io.ktor.server.response.respond
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.last
@@ -166,6 +169,16 @@ internal class BackgroundResults(private val scope: CoroutineScope, private val 
 internal fun ApplicationCall.bearerToken(): String? =
     request.queryParameters["token"]
         ?: (request.parseAuthorizationHeader() as? HttpAuthHeader.Single)?.takeIf { it.authScheme.equals("Bearer", ignoreCase = true) }?.blob
+
+/** Says what came of a play or key command. */
+internal suspend fun ApplicationCall.respondTo(result: CommandResult) = when (result) {
+    CommandResult.DONE -> respond(OkDto())
+    CommandResult.UNKNOWN -> respond(HttpStatusCode.BadRequest, OkDto(false))
+    CommandResult.BLOCKED -> respond(
+        HttpStatusCode.Conflict,
+        ErrorDto("Ferry isn't open on the TV and isn't allowed to open itself. Open it there, or turn on \"Display over other apps\" for Ferry in the TV's settings"),
+    )
+}
 
 internal fun ApplicationCall.longParam(name: String): Long =
     parameters[name]?.toLongOrNull() ?: throw IllegalArgumentException("Bad $name")

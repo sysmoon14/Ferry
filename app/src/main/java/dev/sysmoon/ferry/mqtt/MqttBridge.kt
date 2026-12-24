@@ -1,9 +1,7 @@
 package dev.sysmoon.ferry.mqtt
 
 import dev.sysmoon.ferry.Logs
-import com.hivemq.client.mqtt.MqttClient
-import com.hivemq.client.mqtt.datatypes.MqttQos
-import com.hivemq.client.mqtt.mqtt3.Mqtt3AsyncClient
+import android.net.ConnectivityManager
 import dev.sysmoon.ferry.AppGraph
 import dev.sysmoon.ferry.BuildConfig
 import dev.sysmoon.ferry.FerryService
@@ -11,15 +9,20 @@ import dev.sysmoon.ferry.net.Network
 import dev.sysmoon.ferry.data.MqttConfig
 import dev.sysmoon.ferry.player.NowPlaying
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.future.await
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,6 +36,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import dev.sysmoon.ferry.player.StreamChoice
 import kotlinx.coroutines.flow.combine
+
+/** The connection to the broker, for the web page and Settings. [error] is why the last one failed or ended. */
+data class MqttStatus(val connected: Boolean, val since: Long, val error: String? = null)
 
 /**
  * Home Assistant bridge over MQTT discovery. Creates one HA device per TV with:
@@ -64,46 +70,87 @@ import kotlinx.coroutines.flow.combine
 class MqttBridge(private val g: AppGraph) {
     private var job: Job? = null
 
+    private val _status = MutableStateFlow<MqttStatus?>(null)
+    /** Null while the bridge is turned off. */
+    val status: StateFlow<MqttStatus?> = _status.asStateFlow()
+
+    /** Goes up each time the TV gets a network: worth trying the broker again there and then. */
+    private val network = MutableStateFlow(0)
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: android.net.Network) = network.update { it + 1 }
+    }
+
+    /** This box as Home Assistant's discovery describes it: the same in every entity, so made once a connection. */
+    private var device = JsonObject(emptyMap())
+
     fun start() {
         if (job?.isActive == true) return
+        runCatching { g.context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
+            .onFailure { Logs.w(TAG, "Can't watch the network", it) }
         job = g.scope.launch {
             // A new session whenever the broker settings or the device name change, so Home
             // Assistant's discovery (which carries the name) is published again.
             combine(g.settings.mqtt, g.settings.deviceName) { cfg, name -> cfg to name }
                 .distinctUntilChanged().collectLatest { (cfg, _) ->
-                if (!cfg.enabled || cfg.host.isBlank()) return@collectLatest
-                // Reconnect loop: collectLatest cancels this when settings change.
-                while (true) {
-                    runCatching { runConnected(cfg) }
-                        .onFailure { Logs.w(TAG, "MQTT session ended: ${it.message}") }
-                    delay(15_000)
+                    _status.value = null
+                    if (cfg.enabled && cfg.host.isNotBlank()) stayConnected(cfg)
                 }
-            }
         }
     }
 
     fun stop() {
         job?.cancel()
         job = null
+        runCatching { g.context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
+        _status.value = null
     }
 
-    private suspend fun runConnected(cfg: MqttConfig): Unit = coroutineScope {
+    /** Until the settings change, which cancels this. */
+    private suspend fun stayConnected(cfg: MqttConfig) {
+        val retry = Retry()
+        _status.value = MqttStatus(false, System.currentTimeMillis())
+        while (true) {
+            val seen = network.value
+            // Always the same client id: see MqttLink.
+            val link = MqttLink(cfg, "ferry-${g.settings.deviceId()}")
+            val e = runCatching {
+                runConnected(link, cfg) { retry.connected(); _status.value = MqttStatus(true, System.currentTimeMillis()) }
+            }.exceptionOrNull()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            // What ended the connection says more than the publish that then failed.
+            val why = MqttLink.reason(if (link.lost.isCompleted) link.lost.await() else e ?: IllegalStateException("The connection ended"), cfg)
+            Logs.w(TAG, "MQTT session ended: $why")
+            _status.update { MqttStatus(false, if (it?.connected == false) it.since else System.currentTimeMillis(), why) }
+            withTimeoutOrNull(retry.nextDelay()) { network.first { it != seen } }
+        }
+    }
+
+    private suspend fun runConnected(client: MqttLink, cfg: MqttConfig, onConnected: () -> Unit): Unit = coroutineScope {
         val id = g.settings.deviceId()
         val name = g.settings.deviceName()
         val base = "${cfg.baseTopic}/$id"
-        val client = buildClient(cfg, id)
+        device = device(id, name)
 
-        connect(client, cfg, availabilityTopic = "$base/availability")
         try {
+            client.connect(availabilityTopic = "$base/availability")
             client.publish("$base/availability", "online")
-
-            client.subscribeWith().topicFilter("$base/cmd/#").qos(MqttQos.AT_LEAST_ONCE)
-                .callback { msg ->
-                    val payload = String(msg.payloadAsBytes).trim()
-                    val topic = msg.topic.toString()
-                    g.scope.launch { handleCommand(topic.substringAfter("$base/cmd/"), payload) }
+            onConnected()
+            client.subscribe("$base/cmd/#") { topic, payload ->
+                g.scope.launch { handleCommand(topic.substringAfter("$base/cmd/"), payload) }
+            }
+            launch {
+                // Said again every minute: a broker can be late with the "offline" of an earlier
+                // connection, and that would otherwise stand until the next one.
+                while (true) { delay(60_000); client.publish("$base/availability", "online") }
+            }
+            launch {
+                // Back on a network (Wi-Fi returned, the TV woke): this connection may be dead without
+                // anyone having noticed, so ask for an answer now rather than wait for the next minute.
+                network.drop(1).collect {
+                    withTimeoutOrNull(5_000) { client.publish("$base/availability", "online"); true }
+                        ?: client.lost.complete(java.io.IOException("No answer since the network came back"))
                 }
-                .send().await()
+            }
 
             // Static entities once; the select is re-published whenever favourites change.
             publishStaticDiscovery(client, cfg, id, name, base)
@@ -201,21 +248,18 @@ class MqttBridge(private val g: AppGraph) {
                     }.toString(), retain = false)
                 }
             }
-            awaitCancellation()
+            throw client.lost.await()
         } finally {
             // This runs while the coroutine is being cancelled (settings changed, service stopping).
             // Without NonCancellable the first suspension throws, the disconnect is skipped, and the
             // old client stays connected and subscribed: every command then ran twice.
-            withContext(NonCancellable) {
-                runCatching { withTimeout(3_000) { client.publish("$base/availability", "offline") } }
-                runCatching { withTimeout(3_000) { client.disconnect().await() } }
-            }
+            withContext(NonCancellable) { client.close("$base/availability") }
         }
     }
 
     private suspend fun handleCommand(command: String, payload: String) {
         when (command) {
-            "channel" -> if (payload != NO_FAVOURITES) g.commands.playPayload(payload)
+            "channel" -> if (payload != NO_FAVOURITES) g.commands.playFavourite(payload)
             "stream" -> if (payload != NOT_PLAYING) withContext(Dispatchers.Main) { chooseStream(payload) }
             "play" -> g.commands.playPayload(payload)
             "key" -> g.commands.key(payload)
@@ -245,10 +289,10 @@ class MqttBridge(private val g: AppGraph) {
         // area-prefixed "update.kitchen_kitchen_shield_ferry". Existing entities keep their ids.
         put("default_entity_id", defaultEntityId(domain, name, label))
         put("availability_topic", "$base/availability")
-        put("device", device(id, name))
+        put("device", device)
     }
 
-    private suspend fun publishStaticDiscovery(c: Mqtt3AsyncClient, cfg: MqttConfig, id: String, name: String, base: String) {
+    private suspend fun publishStaticDiscovery(c: MqttLink, cfg: MqttConfig, id: String, name: String, base: String) {
         val p = cfg.discoveryPrefix
         val sensors = listOf(
             Triple("state", "State", "{{ value_json.state }}"),
@@ -302,7 +346,7 @@ class MqttBridge(private val g: AppGraph) {
         }
     }
 
-    private suspend fun publishExtras(c: Mqtt3AsyncClient, cfg: MqttConfig, id: String, name: String, base: String) {
+    private suspend fun publishExtras(c: MqttLink, cfg: MqttConfig, id: String, name: String, base: String) {
         val p = cfg.discoveryPrefix
         c.publish("$p/image/ferry_$id/channel_logo/config", json(common("image", id, name, base, "channel_logo", "Channel logo") + mapOf(
             "url_topic" to "$base/logo",
@@ -429,7 +473,7 @@ class MqttBridge(private val g: AppGraph) {
     }
 
     private suspend fun publishSelect(
-        c: Mqtt3AsyncClient, cfg: MqttConfig, id: String, name: String, base: String, favourites: List<String>,
+        c: MqttLink, cfg: MqttConfig, id: String, name: String, base: String, favourites: List<String>,
     ) {
         // HA requires at least one option; show a hint until favourites exist.
         val options = favourites.ifEmpty { listOf(NO_FAVOURITES) }
@@ -444,7 +488,7 @@ class MqttBridge(private val g: AppGraph) {
     }
 
     private suspend fun publishStreamSelect(
-        c: Mqtt3AsyncClient, cfg: MqttConfig, id: String, name: String, base: String, labels: List<String>,
+        c: MqttLink, cfg: MqttConfig, id: String, name: String, base: String, labels: List<String>,
     ) {
         val options = if (labels.isEmpty()) listOf(NOT_PLAYING) else listOf(StreamChoice.AUTOMATIC) + labels
         c.publish("${cfg.discoveryPrefix}/select/ferry_$id/stream/config", json(common("select", id, name, base, "stream", "Stream") + mapOf(
@@ -529,38 +573,12 @@ class MqttBridge(private val g: AppGraph) {
         /** "update", "Kitchen Shield", "Ferry" → "update.kitchen_shield_ferry": device name + entity name, as HA names them. */
         fun defaultEntityId(domain: String, device: String, label: String) = "$domain.${slug(device)}_${slug(label)}"
 
-        private fun buildClient(cfg: MqttConfig, id: String): Mqtt3AsyncClient =
-            MqttClient.builder()
-                .useMqttVersion3()
-                .identifier("ferry-$id-${System.currentTimeMillis() % 10_000}")
-                .serverHost(cfg.host)
-                .serverPort(cfg.port)
-                .let { if (cfg.tls) it.sslWithDefaultConfig() else it }
-                .buildAsync()
-
-        private suspend fun connect(client: Mqtt3AsyncClient, cfg: MqttConfig, availabilityTopic: String?) {
-            val builder = client.connectWith().cleanSession(true).keepAlive(30)
-            if (cfg.username.isNotBlank()) {
-                builder.simpleAuth().username(cfg.username).password(cfg.password.toByteArray()).applySimpleAuth()
-            }
-            if (availabilityTopic != null) {
-                builder.willPublish().topic(availabilityTopic).payload("offline".toByteArray())
-                    .qos(MqttQos.AT_LEAST_ONCE).retain(true).applyWillPublish()
-            }
-            withTimeout(10_000) { builder.send().await() }
-        }
-
-        private suspend fun Mqtt3AsyncClient.publish(topic: String, payload: String, retain: Boolean = true) {
-            publishWith().topic(topic).payload(payload.toByteArray()).qos(MqttQos.AT_LEAST_ONCE).retain(retain)
-                .send().await()
-        }
-
         /** Used by the web UI's "Test connection" button. */
         suspend fun test(cfg: MqttConfig): Result<Unit> = runCatching {
             require(cfg.host.isNotBlank()) { "Host is required" }
-            val client = buildClient(cfg, "test")
-            connect(client, cfg, availabilityTopic = null)
-            client.disconnect().await()
-        }
+            // An id of its own, so testing doesn't push the live connection off the broker.
+            val link = MqttLink(cfg, "ferry-test-${System.currentTimeMillis() % 100_000}")
+            try { link.connect(availabilityTopic = null) } finally { withContext(NonCancellable) { link.close() } }
+        }.recoverCatching { throw IllegalStateException(MqttLink.reason(it, cfg)) }
     }
 }
