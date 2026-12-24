@@ -36,4 +36,18 @@ class UpdaterTest {
         assertEquals("https://example/f.apk", r.apkUrl)
         assertNull(Updater.parseRelease("""{"tag_name":"v0.3.0","assets":[]}"""))
     }
+
+    @Test
+    fun `the start-up profile goes along with the update, packed the way Android wants it`() {
+        fun apk(vararg names: String) = java.io.File.createTempFile("build", ".apk").also { f ->
+            f.deleteOnExit()
+            java.util.zip.ZipOutputStream(f.outputStream()).use { z -> names.forEach { z.putNextEntry(java.util.zip.ZipEntry(it)); z.write(it.toByteArray()); z.closeEntry() } }
+        }
+        assertNull("a build without one", Updater.packProfile(apk("classes.dex")))
+        java.util.zip.ZipInputStream(Updater.packProfile(apk("classes.dex", "assets/dexopt/baseline.prof"))!!.inputStream()).use { z ->
+            assertEquals("primary.prof", z.nextEntry!!.name)
+            assertEquals("assets/dexopt/baseline.prof", z.readBytes().decodeToString())
+            assertNull(z.nextEntry)
+        }
+    }
 }
