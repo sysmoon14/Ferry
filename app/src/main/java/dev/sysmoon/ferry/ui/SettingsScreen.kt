@@ -51,6 +51,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.sysmoon.ferry.FerryService
+import dev.sysmoon.ferry.GuideWork
 import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.Competition
 import dev.sysmoon.ferry.data.Reminder
@@ -151,7 +152,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     title = "Refresh playlists and guide",
                     detail = flash?.takeIf { it.first == "refresh" }?.second ?: "Reload every source and its listings now",
                 ) {
-                    scope.launch { graph.repository.refreshDue(force = true) }
+                    scope.launch { graph.guideWork.start(GuideWork.everything(graph.db.sources().all())) }
                     note("refresh", "Refreshing — listings update as they arrive")
                 }
                 SettingRow(

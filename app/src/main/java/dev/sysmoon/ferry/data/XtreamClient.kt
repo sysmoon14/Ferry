@@ -3,12 +3,11 @@ package dev.sysmoon.ferry.data
 import dev.sysmoon.ferry.parse.M3uEntry
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.decodeToSequence
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,7 +19,7 @@ import java.net.URLEncoder
  * whose M3U also carries every film and series episode (often 100k+ lines).
  *
  * Providers are inconsistent about types ("category_id": 12 vs "12", nulls, empty
- * strings), so everything is read leniently from JsonElements.
+ * strings), so everything is read leniently from JsonElements, one stream at a time.
  */
 @OptIn(ExperimentalSerializationApi::class)
 class XtreamClient(private val http: OkHttpClient) {
@@ -55,37 +54,49 @@ class XtreamClient(private val http: OkHttpClient) {
         }
     }
 
-    data class Live(val entries: List<M3uEntry>, val timezone: String?)
+    /** [grouped] is false when the panel sent no categories, so no entry has its group. */
+    data class Live(val entries: List<M3uEntry>, val timezone: String?, val grouped: Boolean)
 
     /** Live channels as M3uEntry (shared import path with M3U), plus the server's time zone. */
     fun liveChannels(account: Account): Live {
         val timezone = checkAuth(account)
-        val categoryList = getArray(account.api("get_live_categories")).mapNotNull { it.obj() }
-        val categories = categoryList.associate { it.str("category_id").orEmpty() to it.str("category_name") }
-        // The provider's category order is the group order users expect.
-        val categoryRank = categoryList.withIndex().associate { (i, c) -> c.str("category_id").orEmpty() to i }
+        val categories = open(account.api("get_live_categories")).use { readCategories(it) }
+        val entries = open(account.api("get_live_streams")).use { readStreams(it, account, categories) }
+        return Live(entries, timezone, grouped = categories.isNotEmpty())
+    }
 
-        val entries = getArray(account.api("get_live_streams")).mapNotNull { el ->
-            val o = el.obj() ?: return@mapNotNull null
-            o to (categoryRank[o.str("category_id")] ?: Int.MAX_VALUE)
-        }.sortedBy { it.second } // stable: keeps the provider's order within each group
-            .map { it.first }
-            .mapNotNull { o ->
+    /** Category id to name, in the provider's order: the group order users expect. */
+    internal fun readCategories(input: InputStream): Map<String, String?> =
+        objects(input).mapNotNull { o -> o.str("category_id")?.let { it to o.str("category_name") } }.toMap()
+
+    internal fun readStreams(input: InputStream, account: Account, categories: Map<String, String?>): List<M3uEntry> {
+        val rank = categories.keys.withIndex().associate { (i, id) -> id to i }
+        return objects(input).mapNotNull { o ->
             val streamId = o.str("stream_id") ?: return@mapNotNull null
             if (o.str("stream_type")?.let { it != "live" && it != "created_live" } == true) return@mapNotNull null
-            M3uEntry(
+            val category = o.str("category_id")
+            (rank[category] ?: Int.MAX_VALUE) to M3uEntry(
                 name = o.str("name")?.trim().orEmpty().ifEmpty { "Channel $streamId" },
                 url = account.liveUrl(streamId),
                 tvgId = o.str("epg_channel_id")?.trim()?.takeIf { it.isNotEmpty() },
                 tvgName = null,
                 logo = o.str("stream_icon")?.takeIf { it.startsWith("http") },
-                group = categories[o.str("category_id")],
+                group = categories[category],
                 number = o.str("num")?.toIntOrNull(),
                 catchupDays = o.str("tv_archive_duration")?.toIntOrNull()?.takeIf { o.str("tv_archive") == "1" },
             )
-        }
-        return Live(entries, timezone)
+        }.toList()
+            .sortedBy { it.first } // stable: keeps the provider's order within each group
+            .map { it.second }
     }
+
+    /**
+     * The objects of a JSON list, read one at a time: 50,000 streams as one tree took more memory
+     * than some TV boxes give an app. Some panels return {} or {"user_info":...} instead of [] when
+     * empty or unauthorised; that comes through as one object without the fields we look for.
+     */
+    private fun objects(input: InputStream): Sequence<JsonObject> =
+        json.decodeToSequence<JsonElement>(input).mapNotNull { it as? JsonObject }
 
     /**
      * player_api.php with no action returns user_info; auth failures come back as status/auth 0.
@@ -101,13 +112,6 @@ class XtreamClient(private val http: OkHttpClient) {
         }
         return (info["server_info"]?.obj())?.str("timezone")?.takeIf { it.isNotBlank() }
     }
-
-    @OptIn(ExperimentalSerializationApi::class)
-    private fun getArray(url: String): JsonArray =
-        open(url).use { json.decodeFromStream<JsonElement>(it) }.let { el ->
-            // Some panels return {} or {"user_info":...} instead of [] when empty or unauthorised.
-            runCatching { el.jsonArray }.getOrElse { JsonArray(emptyList()) }
-        }
 
     private fun open(url: String): InputStream {
         val response = http.newCall(

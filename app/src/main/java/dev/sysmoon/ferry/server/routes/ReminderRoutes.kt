@@ -19,8 +19,7 @@ internal fun Route.reminderRoutes(api: ApiContext) {
             // match was never in there.
             val hit = g.settings.reminders.first().firstOrNull { it.channelId == r.channelId && it.start == r.start && it.fixtureId == r.fixtureId }
                 ?: throw NotFound("That reminder has already gone")
-            // MERGE: g.reminders.cancel(hit), so that one made by "every episode" doesn't come straight back
-            g.settings.updateReminders { list -> list.filterNot { it.key == hit.key } }
+            g.reminders.cancel(hit) // one made by "every episode" stays away too
             call.respond(OkDto())
         }
     }

@@ -14,7 +14,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.sysmoon.ferry.net.NsdAdvertiser
-import dev.sysmoon.ferry.server.Backup
 import dev.sysmoon.ferry.server.ConfigServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +44,6 @@ class FerryService : Service() {
         startJob = g.scope.launch(Dispatchers.IO) {
             g.settings.claimDevice() // before anything reads the device identity
             g.settings.pin() // make sure a pairing PIN exists before anyone opens Settings
-            runCatching { Backup.seedAgain(g) }.onFailure { Logs.w(TAG, "Couldn't read imported favourites", it) }
             // The web server and MQTT are half of Ferry's code and take seconds to load on a TV.
             // Behind the first screen they made it wait, so they start once it has been drawn.
             if (forScreen) {
@@ -61,7 +59,7 @@ class FerryService : Service() {
             delay(20_000) // a due refresh (thousands of channels) shouldn't compete with start-up
             while (isActive) {
                 // Waits for playback to stop: see GuideWork.
-                runCatching { g.guideWork.later(GuideJobs(sources = GuideWork.due(g.db.sources().all(), System.currentTimeMillis()))) }
+                runCatching { g.guideWork.later(GuideWork.due(g.db.sources().all(), System.currentTimeMillis())) }
                     .onFailure { Logs.w(TAG, "refresh loop", it) }
                 delay(30 * 60_000L)
             }

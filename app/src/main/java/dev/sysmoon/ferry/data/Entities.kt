@@ -24,7 +24,16 @@ data class SourceEntity(
     val channelCount: Int = 0,
     /** Xtream server time zone (from server_info); catch-up start times are in this zone. */
     val serverTimezone: String? = null,
-)
+    /** Guide downloads that have failed in a row, and when to try again (0 = nothing to retry). */
+    @ColumnInfo(defaultValue = "0") val guideFailures: Int = 0,
+    @ColumnInfo(defaultValue = "0") val guideRetryAt: Long = 0,
+    /** Size of a playlist turned down for being suspiciously short; [ANY_SIZE] after its address changes. */
+    @ColumnInfo(defaultValue = "0") val refusedCount: Int = 0,
+) {
+    companion object {
+        const val ANY_SIZE = -1
+    }
+}
 
 @Entity(
     tableName = "channels",
@@ -56,7 +65,7 @@ data class ChannelEntity(
     /** Sky layout: this channel's Sky EPG number and section ("Entertainment", "Sports"…), if matched. */
     val skyNumber: Int? = null,
     val skySection: String? = null,
-    // User-owned fields, preserved across refreshes
+    // The user's choices, as they stand on this row. [ChannelChoice] is the record of them.
     val favourite: Boolean = false,
     val hidden: Boolean = false,
     val sortOrder: Int = Int.MAX_VALUE,
@@ -73,8 +82,28 @@ val ChannelEntity.archiveDays: Int get() = maxOf(catchupDays, rowCatchupDays)
  * URL) when there is one, else the URL itself. Channel ids hash the name, so they change on rename.
  */
 fun streamKey(sourceId: Long, streamUrl: String): String =
-    Regex("""/live/[^/]+/[^/]+/([^/.?]+)""").find(streamUrl)?.let { "$sourceId:x${it.groupValues[1]}" }
+    LIVE_STREAM.find(streamUrl)?.let { "$sourceId:x${it.groupValues[1]}" }
         ?: "$sourceId:${streamUrl.substringBefore('?')}"
+
+private val LIVE_STREAM = Regex("""/live/[^/]+/[^/]+/([^/.?]+)""")
+
+val ChannelEntity.streamKey: String get() = streamKey(sourceId, streamUrl)
+
+/**
+ * What the user chose for a channel. Kept apart from the channel rows, which every refresh
+ * rebuilds, so a channel that drops out of one refresh comes back as it was. Known by both its
+ * stream and its id, because either can change while the other stays (see [ChannelChoices]).
+ */
+@Entity(tableName = "channel_prefs", primaryKeys = ["sourceId", "streamKey", "channelId"])
+data class ChannelChoice(
+    val sourceId: Long,
+    val streamKey: String,
+    val channelId: String,
+    val favourite: Boolean = false,
+    /** Hidden or shown by hand. Null: no choice of its own, so its group decides. */
+    val hidden: Boolean? = null,
+    val sortOrder: Int = Int.MAX_VALUE,
+)
 
 /** Number to show: the Sky number when the Sky layout matched this channel, else the provider's. */
 val ChannelEntity.shownNumber: Int get() = skyNumber ?: number ?: (position + 1)
@@ -94,6 +123,6 @@ data class ProgrammeEntity(
     val title: String,
     val description: String?,
     val sourceId: Long,
-    /** Which refresh wrote this row; a refresh deletes its source's rows from older generations when done. */
+    /** Unused since v7: dropping the column would mean rebuilding a table of up to a million rows. */
     @androidx.room.ColumnInfo(defaultValue = "0") val generation: Long = 0,
 )

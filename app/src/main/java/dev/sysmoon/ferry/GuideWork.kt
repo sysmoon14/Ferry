@@ -18,15 +18,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What to bring up to date: playlists to download again (by source id), the Sky layout, the gaps in the guide. */
-data class GuideJobs(val sources: Set<Long> = emptySet(), val sky: Boolean = false, val gaps: Boolean = false) {
-    val none: Boolean get() = sources.isEmpty() && !sky && !gaps
-    operator fun plus(o: GuideJobs) = GuideJobs(sources + o.sources, sky || o.sky, gaps || o.gaps)
+/**
+ * What to bring up to date: playlists to download again (by source id), the guides alone of others whose guide
+ * failed last time, the Sky layout, the gaps in the guide.
+ */
+data class GuideJobs(
+    val sources: Set<Long> = emptySet(), val sky: Boolean = false, val gaps: Boolean = false, val guides: Set<Long> = emptySet(),
+) {
+    val none: Boolean get() = sources.isEmpty() && guides.isEmpty() && !sky && !gaps
+    operator fun plus(o: GuideJobs) = GuideJobs(sources + o.sources, sky || o.sky, gaps || o.gaps, guides + o.guides)
 
     /** What is left once [done] is: downloading a playlist ends with the layout and the gaps. */
     operator fun minus(done: GuideJobs): GuideJobs {
         val all = done.sources.isNotEmpty()
-        return GuideJobs(sources - done.sources, sky && !done.sky && !all, gaps && !done.gaps && !all)
+        return GuideJobs(sources - done.sources, sky && !done.sky && !all, gaps && !done.gaps && !all, guides - done.guides - done.sources)
     }
 }
 
@@ -126,21 +131,24 @@ class GuideWork(
             g.scope,
             g.player.state.map { it.state == PlaybackState.PLAYING || it.state == PlaybackState.BUFFERING }.distinctUntilChanged(),
         ) { jobs ->
-            if (jobs.sources.isNotEmpty()) {
-                g.repository.refreshAll(jobs.sources.toList())
-                g.db.programmes().deleteEndedBefore(System.currentTimeMillis() - ARCHIVE_MS)
-            } else {
+            if (jobs.sources.isNotEmpty() || jobs.guides.isNotEmpty()) g.repository.refreshAll(jobs.sources, jobs.guides)
+            if (jobs.sources.isEmpty()) {
                 if (jobs.sky) g.repository.applySky()
                 if (jobs.gaps) g.repository.fillGuideGaps()
             }
         }
 
-        /** Catch-up reaches back this far. */
-        private const val ARCHIVE_MS = 8 * 86_400_000L
+        /**
+         * The sources whose time has come, and the guides that failed and are worth another try. One that can't
+         * load without its login isn't tried until it has it.
+         */
+        fun due(sources: List<SourceEntity>, now: Long): GuideJobs {
+            val (due, rest) = sources.filter { !it.needsLogin }.partition { now - it.lastRefreshed > it.refreshHours * 3_600_000L }
+            return GuideJobs(due.map { it.id }.toSet(), guides = rest.filter { it.guideRetryAt in 1..now }.map { it.id }.toSet())
+        }
 
-        /** The sources whose time has come. One that can't load without its login isn't tried until it has it. */
-        fun due(sources: List<SourceEntity>, now: Long): Set<Long> = sources
-            .filter { !it.needsLogin && now - it.lastRefreshed > it.refreshHours * 3_600_000L }.map { it.id }.toSet()
+        /** Everything again, because someone asked for it. */
+        fun everything(sources: List<SourceEntity>) = GuideJobs(sources.filter { !it.needsLogin }.map { it.id }.toSet())
     }
 }
 

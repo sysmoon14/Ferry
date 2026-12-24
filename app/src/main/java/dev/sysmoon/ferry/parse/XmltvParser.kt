@@ -1,6 +1,7 @@
 package dev.sysmoon.ferry.parse
 
 import org.xmlpull.v1.XmlPullParser
+import java.io.IOException
 import java.io.InputStream
 
 data class XmltvProgramme(
@@ -15,6 +16,12 @@ data class XmltvProgramme(
  * Streaming XMLTV parser. Pass a fresh XmlPullParser (android.util.Xml.newPullParser()
  * on device). Calls [onProgramme] for each programme whose channel passes [accept],
  * so whole-country guides can be filtered down to the channels you actually have.
+ *
+ * With [onChannel], a feed that lists its channels first and has none that [accept] wants is
+ * left at its first programme: the rest would be megabytes read for nothing.
+ *
+ * Throws if the feed stops before its closing tag, which the pull parser itself lets pass: half a
+ * guide mustn't look like a guide with half its programmes removed.
  */
 object XmltvParser {
     suspend fun parse(
@@ -27,6 +34,9 @@ object XmltvParser {
         onProgramme: suspend (XmltvProgramme) -> Unit,
     ) {
         parser.setInput(input, null)
+        var channels = 0
+        var wanted = 0
+        var complete = false
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG && parser.name == "channel" && onChannel != null) {
@@ -38,19 +48,33 @@ object XmltvParser {
                     if (parser.eventType != XmlPullParser.START_TAG) continue
                     if (parser.name == "display-name") names += parser.nextText().trim() else skip(parser)
                 }
-                if (id != null) onChannel(id, names)
+                if (id != null) {
+                    onChannel(id, names)
+                    channels++
+                    if (accept(id)) wanted++
+                }
             } else if (event == XmlPullParser.START_TAG && parser.name == "programme") {
+                // After a single channel this may be a feed that puts each channel's programmes after it.
+                if (channels > 1 && wanted == 0) return
                 val channel = parser.getAttributeValue(null, "channel")
-                val start = XmltvTime.parse(parser.getAttributeValue(null, "start"))
-                val stop = XmltvTime.parse(parser.getAttributeValue(null, "stop"))
-                if (channel != null && start != null && stop != null && accept(channel)) {
-                    readProgramme(parser, channel, start, stop)?.let { onProgramme(it) }
+                val times = if (channel != null && accept(channel)) times(parser) else null
+                if (channel != null && times != null) {
+                    readProgramme(parser, channel, times.first, times.second)?.let { onProgramme(it) }
                 } else {
                     skip(parser)
                 }
+            } else if (event == XmlPullParser.END_TAG && parser.depth == 1) {
+                complete = true
             }
             event = parser.next()
         }
+        if (!complete) throw IOException("the guide was cut off")
+    }
+
+    private fun times(p: XmlPullParser): Pair<Long, Long>? {
+        val start = XmltvTime.parse(p.getAttributeValue(null, "start")) ?: return null
+        val stop = XmltvTime.parse(p.getAttributeValue(null, "stop")) ?: return null
+        return start to stop
     }
 
     private fun readProgramme(p: XmlPullParser, channel: String, start: Long, stop: Long): XmltvProgramme? {

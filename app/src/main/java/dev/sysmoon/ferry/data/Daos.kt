@@ -1,9 +1,11 @@
 package dev.sysmoon.ferry.data
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -21,8 +23,44 @@ interface SourceDao {
     @Insert
     suspend fun insert(source: SourceEntity): Long
 
+    /** Saves an edited source. With a new address or login, its next playlist may be any size. */
+    @Transaction
+    suspend fun update(source: SourceEntity) {
+        val old = get(source.id)
+        val moved = old != null && (old.url != source.url || old.username != source.username)
+        write(if (moved) source.copy(refusedCount = SourceEntity.ANY_SIZE) else source)
+    }
+
     @Update
-    suspend fun update(source: SourceEntity)
+    suspend fun write(source: SourceEntity)
+
+    // ---- Results of a refresh. Only their own columns: the source may be edited meanwhile.
+    @Query(
+        """UPDATE sources SET lastRefreshed = :at, lastError = NULL, channelCount = :count, serverTimezone = COALESCE(:timezone, serverTimezone),
+           refusedCount = CASE WHEN url = :url THEN 0 ELSE refusedCount END WHERE id = :id"""
+    )
+    suspend fun channelsDone(id: Long, url: String, at: Long, count: Int, timezone: String?)
+
+    @Query("UPDATE sources SET lastError = :error WHERE id = :id")
+    suspend fun channelsFailed(id: Long, error: String)
+
+    @Query("UPDATE sources SET lastError = :error, refusedCount = :count WHERE id = :id")
+    suspend fun channelsRefused(id: Long, count: Int, error: String)
+
+    /** Clears a guide error and its retry; an error from the channels stays. */
+    @Query(
+        """UPDATE sources SET guideFailures = 0, guideRetryAt = 0, lastError = CASE WHEN lastError LIKE 'Guide: %' THEN NULL ELSE lastError END
+           WHERE id = :id AND (guideFailures != 0 OR guideRetryAt != 0 OR lastError LIKE 'Guide: %')"""
+    )
+    suspend fun guideDone(id: Long)
+
+    /** [error] starts "Guide: ". */
+    @Query("UPDATE sources SET guideFailures = guideFailures + 1, guideRetryAt = :retryAt, lastError = :error WHERE id = :id")
+    suspend fun guideFailed(id: Long, error: String, retryAt: Long)
+
+    /** Fetch every guide again at the next check. */
+    @Query("UPDATE sources SET guideRetryAt = 1 WHERE guideRetryAt = 0")
+    suspend fun guidesWanted()
 
     @Query("DELETE FROM sources WHERE id = :id")
     suspend fun delete(id: Long)
@@ -41,6 +79,11 @@ data class CarrierRow(val epgKey: String, val name: String, val groupTitle: Stri
 
 data class KeyDays(val epgKey: String, val days: Int)
 
+data class NamedKey(val epgKey: String, val name: String, val tvgId: String?, val groupTitle: String?)
+
+/** Where the Sky layout has put a channel. */
+data class SkyPlace(val id: String, val sourceId: Long, val streamUrl: String, val skyNumber: Int, val skySection: String?)
+
 data class GroupSummary(val name: String, val count: Int)
 
 data class PlaylistOrderRow(val id: String, val groupTitle: String?)
@@ -50,6 +93,7 @@ data class UserPrefRow(
     val favourite: Boolean, val hidden: Boolean, val sortOrder: Int,
 )
 
+/** An imported choice (see [ChannelRepository.seedPrefs]). */
 data class ChannelPrefs(val id: String, val favourite: Boolean, val hidden: Boolean, val sortOrder: Int, val streamUrl: String)
 
 /** Ordering used everywhere a "channel list" is shown: favourites first, user order, then provider order. */
@@ -127,27 +171,19 @@ interface ChannelDao {
     @Query("SELECT groupTitle AS name, COUNT(*) AS count FROM channels WHERE hidden = 0 AND primaryId IS NULL AND groupTitle IS NOT NULL GROUP BY groupTitle")
     fun observeGroupCounts(): Flow<List<GroupSummary>>
 
-    /**
-     * Channels hidden one at a time (from the long-press menu or the web page), not those in a
-     * hidden group: hidden rows whose group still shows other channels, or that have no group.
-     */
+    /** Channels hidden one at a time (from the long-press menu or the web page), not those in a hidden group. */
     @Query(
         """SELECT * FROM channels WHERE hidden = 1 AND primaryId IS NULL
-           AND (groupTitle IS NULL OR groupTitle IN (SELECT groupTitle FROM channels WHERE hidden = 0 AND groupTitle IS NOT NULL))
+           AND id IN (SELECT channelId FROM channel_prefs WHERE hidden = 1)
            ORDER BY name COLLATE NOCASE LIMIT 300"""
     )
     fun observeHiddenChannels(): Flow<List<ChannelEntity>>
 
-    /** Only rows the user has customised; everything else is rebuilt from the playlist. */
-    @Query(
-        """SELECT id, favourite, hidden, sortOrder, streamUrl FROM channels
-           WHERE sourceId = :sourceId AND (favourite = 1 OR hidden = 1 OR sortOrder != 2147483647)"""
-    )
-    suspend fun prefsForSource(sourceId: Long): List<ChannelPrefs>
-
+    /** Every customised row, and those shown by hand (their group may be hidden). */
     @Query(
         """SELECT id, sourceId, name, tvgId, groupTitle, streamUrl, favourite, hidden, sortOrder FROM channels
-           WHERE favourite = 1 OR hidden = 1 OR sortOrder != 2147483647"""
+           WHERE favourite = 1 OR hidden = 1 OR sortOrder != 2147483647
+              OR id IN (SELECT channelId FROM channel_prefs WHERE hidden = 0)"""
     )
     suspend fun userPrefs(): List<UserPrefRow>
 
@@ -171,12 +207,19 @@ interface ChannelDao {
     @Query("SELECT DISTINCT COALESCE(tvgId, name) FROM channels WHERE sourceId = :sourceId")
     suspend fun epgKeys(sourceId: Long): List<String>
 
+    @Query("SELECT DISTINCT COALESCE(tvgId, name) FROM channels")
+    suspend fun allEpgKeys(): List<String>
+
     /** EPG keys that have catch-up, so their past programmes are kept for the archive window. */
+    @Query("SELECT COALESCE(tvgId, name) AS epgKey, MAX(catchupDays) AS days FROM channels WHERE catchupDays > 0 GROUP BY epgKey")
+    suspend fun catchupKeys(): List<KeyDays>
+
+    /** A source's EPG keys that no channel in the lists uses, from any source. */
     @Query(
-        """SELECT COALESCE(tvgId, name) AS epgKey, MAX(catchupDays) AS days FROM channels
-           WHERE sourceId = :sourceId AND catchupDays > 0 GROUP BY epgKey"""
+        """SELECT COALESCE(tvgId, name) AS epgKey, name, tvgId, groupTitle FROM channels WHERE sourceId = :sourceId AND hidden = 1
+           AND COALESCE(tvgId, name) NOT IN (SELECT COALESCE(tvgId, name) FROM channels WHERE hidden = 0)"""
     )
-    suspend fun catchupKeys(sourceId: Long): List<KeyDays>
+    suspend fun hiddenKeys(sourceId: Long): List<NamedKey>
 
     @Query("SELECT * FROM channels WHERE id = :id")
     suspend fun get(id: String): ChannelEntity?
@@ -189,7 +232,10 @@ interface ChannelDao {
     suspend fun clearSky()
 
     @Query("UPDATE channels SET skyNumber = :number, skySection = :section WHERE id = :id")
-    suspend fun setSky(id: String, number: Int, section: String)
+    suspend fun setSky(id: String, number: Int?, section: String?)
+
+    @Query("SELECT id, sourceId, streamUrl, skyNumber, skySection FROM channels WHERE skyNumber IS NOT NULL")
+    suspend fun skyPlaces(): List<SkyPlace>
 
     /** Sky sections that have channels and how many, in Sky's order (by their lowest number). */
     @Query("SELECT skySection AS name, COUNT(*) AS count FROM channels WHERE skyNumber IS NOT NULL AND skySection IS NOT NULL AND hidden = 0 AND primaryId IS NULL GROUP BY skySection ORDER BY MIN(skyNumber)")
@@ -215,12 +261,16 @@ interface ChannelDao {
     @Query("SELECT COALESCE(tvgId, name) AS epgKey, name, tvgId, skyNumber FROM channels WHERE primaryId IS NULL AND hidden = 0")
     suspend fun guideRows(): List<GuideRow>
 
+    /** Every row in the lists, hidden ones included. */
+    @Query("SELECT COALESCE(tvgId, name) AS epgKey, name, tvgId, groupTitle FROM channels WHERE primaryId IS NULL")
+    suspend fun namedKeys(): List<NamedKey>
+
     /** A row's streams, best first: the primary itself plus any duplicates folded into it. */
     @Query("SELECT * FROM channels WHERE id = :primaryId OR primaryId = :primaryId ORDER BY primaryId IS NOT NULL, quality DESC, position")
     suspend fun streamsOf(primaryId: String): List<ChannelEntity>
 
-    /** Rows that may be a region of ITV 1, BBC One/Two, STV or UTV (narrowed by SkyMatcher.regionalFamily). */
-    @Query("SELECT * FROM channels WHERE hidden = 0 AND (name LIKE 'ITV%' OR name LIKE 'BBC%' OR name LIKE 'STV%' OR name LIKE 'UTV%')")
+    /** Rows that may be a region of ITV 1, BBC One/Two, STV or UTV, "UK: ITV 1" included (narrowed by SkyMatcher.regionalFamily). */
+    @Query("SELECT * FROM channels WHERE hidden = 0 AND (name LIKE '%ITV%' OR name LIKE '%BBC%' OR name LIKE '%STV%' OR name LIKE '%UTV%')")
     suspend fun regionalCandidates(): List<ChannelEntity>
 
     // ---- Provider list (every stream as the source sends it; see ProviderList)
@@ -245,24 +295,110 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE sourceId = :sourceId")
     suspend fun deleteForSource(sourceId: Long)
 
-    @Query("UPDATE channels SET favourite = :favourite WHERE id = :id")
-    suspend fun setFavourite(id: String, favourite: Boolean)
+    /** Callers chunk [ids] to stay under SQLite's bound-variable limit. */
+    @Query("DELETE FROM channels WHERE id IN (:ids)")
+    suspend fun deleteIds(ids: List<String>)
 
-    @Query("UPDATE channels SET hidden = :hidden WHERE id = :id")
-    suspend fun setHidden(id: String, hidden: Boolean)
+    @Query("SELECT id FROM channels WHERE sourceId = :sourceId")
+    suspend fun idsForSource(sourceId: Long): List<String>
 
-    @Query("UPDATE channels SET hidden = :hidden WHERE groupTitle = :group")
-    suspend fun setGroupHidden(group: String, hidden: Boolean)
+    @Query("SELECT * FROM channels WHERE sourceId = :sourceId ORDER BY position")
+    suspend fun forSource(sourceId: Long): List<ChannelEntity>
 
-    /** Callers chunk [groups] to stay under SQLite's bound-variable limit. */
-    @Query("UPDATE channels SET hidden = :hidden WHERE groupTitle IN (:groups)")
-    suspend fun setGroupsHidden(groups: List<String>, hidden: Boolean)
+    @Query("SELECT COUNT(*) FROM channels WHERE sourceId = :sourceId")
+    suspend fun countForSource(sourceId: Long): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM channels WHERE sourceId = :sourceId AND groupTitle IS NOT NULL)")
+    suspend fun hasGroups(sourceId: Long): Boolean
+
+    /** Another source has channels with this one's guide IDs, so they may share listings. */
+    @Query("SELECT EXISTS(SELECT 1 FROM channels a JOIN channels b ON b.tvgId = a.tvgId WHERE a.sourceId = :sourceId AND b.sourceId != :sourceId)")
+    suspend fun sharesGuide(sourceId: Long): Boolean
+
+    /** Every stream of the rows [ids] belong to. */
+    @Query("SELECT * FROM channels WHERE COALESCE(primaryId, id) IN (SELECT COALESCE(primaryId, id) FROM channels WHERE id IN (:ids))")
+    suspend fun rowsOf(ids: List<String>): List<ChannelEntity>
 
     @Query("SELECT groupTitle AS name, SUM(primaryId IS NULL) AS count FROM channels WHERE groupTitle IS NOT NULL GROUP BY groupTitle ORDER BY MIN(sourceId * 10000000 + position)")
     suspend fun groupSummary(): List<GroupSummary>
 
+    // ---- The user's choices: kept in their own table, and copied to the rows the lists read
+    @Query("SELECT * FROM channel_prefs WHERE sourceId = :sourceId")
+    suspend fun choices(sourceId: Long): List<ChannelChoice>
+
+    @Query("SELECT * FROM channel_prefs WHERE sourceId = :sourceId AND (streamKey IN (:streamKeys) OR channelId IN (:ids))")
+    suspend fun choicesFor(sourceId: Long, streamKeys: List<String>, ids: List<String>): List<ChannelChoice>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveChoices(choices: List<ChannelChoice>)
+
+    @Delete
+    suspend fun dropChoices(choices: List<ChannelChoice>)
+
+    @Query("DELETE FROM channel_prefs WHERE sourceId = :sourceId")
+    suspend fun deleteChoices(sourceId: Long)
+
+    @Query("UPDATE channels SET favourite = :favourite WHERE id = :id")
+    suspend fun markFavourite(id: String, favourite: Boolean)
+
+    @Query("UPDATE channels SET hidden = :hidden WHERE id = :rowId OR primaryId = :rowId")
+    suspend fun markHidden(rowId: String, hidden: Boolean)
+
     @Query("UPDATE channels SET sortOrder = :order WHERE id = :id")
-    suspend fun setSortOrder(id: String, order: Int)
+    suspend fun markSortOrder(id: String, order: Int)
+
+    @Transaction
+    suspend fun setFavourite(id: String, favourite: Boolean) = choose(id) { streams, related ->
+        markFavourite(streams.first().id, favourite)
+        ChannelChoices.favourite(streams, related, favourite)
+    }
+
+    /** Hides or shows a channel with every stream it has. */
+    @Transaction
+    suspend fun setHidden(id: String, hidden: Boolean) = choose(id) { streams, related ->
+        markHidden(streams.first().id, hidden)
+        ChannelChoices.hide(streams, related, hidden)
+    }
+
+    @Transaction
+    suspend fun setSortOrder(id: String, order: Int) = choose(id) { streams, related ->
+        markSortOrder(streams.first().id, order)
+        ChannelChoices.place(streams, related, order)
+    }
+
+    /** Records a choice about the row [id] belongs to. Call it in a transaction. */
+    suspend fun choose(id: String, edit: suspend (streams: List<ChannelEntity>, related: List<ChannelChoice>) -> ChannelChoices.Edit) {
+        val row = get(id) ?: return
+        val streams = streamsOf(row.primaryId ?: row.id).ifEmpty { return }
+        // Two lists of variables, and SQLite takes 999 in all.
+        val related = streams.chunked(400).flatMap { some -> choicesFor(row.sourceId, some.map { it.streamKey }, some.map { it.id }) }.distinct()
+        apply(edit(streams, related))
+    }
+
+    @Transaction
+    suspend fun apply(edit: ChannelChoices.Edit) {
+        if (edit.drop.isNotEmpty()) dropChoices(edit.drop)
+        if (edit.save.isNotEmpty()) saveChoices(edit.save)
+    }
+
+    // ---- Groups. Callers chunk [groups] to stay under SQLite's bound-variable limit.
+    /** Hides the groups' channels, except those shown by hand. */
+    @Query(
+        """UPDATE channels SET hidden = 1 WHERE hidden = 0 AND groupTitle IN (:groups)
+           AND id NOT IN (SELECT channelId FROM channel_prefs WHERE hidden = 0)"""
+    )
+    suspend fun hideGroups(groups: List<String>)
+
+    /** Shows the groups' channels, except those hidden by hand. */
+    @Query(
+        """UPDATE channels SET hidden = 0 WHERE hidden = 1 AND groupTitle IN (:groups)
+           AND id NOT IN (SELECT channelId FROM channel_prefs WHERE hidden = 1)"""
+    )
+    suspend fun showGroups(groups: List<String>)
+
+    /** Channels shown by hand in these groups follow their group again: it has just been hidden. */
+    @Query("UPDATE channel_prefs SET hidden = NULL WHERE hidden = 0 AND channelId IN (SELECT id FROM channels WHERE groupTitle IN (:groups))")
+    suspend fun forgetShown(groups: List<String>)
 
     /** Every row in the lists (hidden ones too) that carries one of [keys]' guides. Callers chunk [keys]: they are bound twice. */
     @Query(
@@ -273,28 +409,72 @@ interface ChannelDao {
 }
 
 @Dao
-interface ProgrammeDao {
+interface ProgrammeDao : ListingStore {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(programmes: List<ProgrammeEntity>)
+    override suspend fun insert(programmes: List<ProgrammeEntity>)
+
+    @Query("SELECT channelKey, start, stop, title, description, sourceId FROM programmes WHERE channelKey IN (:keys)")
+    override suspend fun stored(keys: List<String>): List<StoredListing>
+
+    @Query("DELETE FROM programmes WHERE channelKey = :key AND start IN (:starts)")
+    override suspend fun delete(key: String, starts: List<Long>)
 
     @Query("DELETE FROM programmes WHERE sourceId = :sourceId")
     suspend fun deleteForSource(sourceId: Long)
 
-    /** After a refresh: drop the rows a source wrote before [generation] (the ones it no longer lists). */
-    @Query("DELETE FROM programmes WHERE sourceId = :sourceId AND generation < :generation")
-    suspend fun deleteStale(sourceId: Long, generation: Long)
+    // "+sourceId": find rows by their channel, not by reading everything the source has.
+    @Query("DELETE FROM programmes WHERE +sourceId = :sourceId AND channelKey IN (:keys)")
+    suspend fun deleteKeys(sourceId: Long, keys: List<String>)
+
+    /** Listings still to come. Those already over are the catch-up archive (see [deletePast]). */
+    @Query("DELETE FROM programmes WHERE +sourceId = :sourceId AND channelKey IN (:keys) AND stop > :now")
+    override suspend fun deleteUpcoming(sourceId: Long, keys: List<String>, now: Long)
+
+    @Query("SELECT DISTINCT channelKey FROM programmes WHERE +sourceId = :sourceId AND channelKey IN (:keys) AND stop > :now")
+    override suspend fun upcomingKeys(sourceId: Long, keys: List<String>, now: Long): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM programmes WHERE sourceId = :sourceId AND stop > :now)")
+    suspend fun hasUpcoming(sourceId: Long, now: Long): Boolean
+
+    @Query("SELECT DISTINCT channelKey FROM programmes WHERE sourceId = :sourceId")
+    suspend fun keysOf(sourceId: Long): List<String>
+
+    /**
+     * Every guide key with listings. Steps from one key to the next in the primary key's index:
+     * a plain DISTINCT reads every listing in the guide.
+     */
+    @Query(
+        """WITH RECURSIVE k(v) AS (
+             SELECT MIN(channelKey) FROM programmes
+             UNION ALL SELECT (SELECT MIN(channelKey) FROM programmes WHERE channelKey > v) FROM k WHERE v IS NOT NULL
+           ) SELECT v FROM k WHERE v IS NOT NULL"""
+    )
+    suspend fun keys(): List<String>
+
+    @Query("DELETE FROM programmes WHERE channelKey IN (:keys)")
+    suspend fun deleteAll(keys: List<String>)
+
+    /** Old listings of channels without catch-up. */
+    @Query(
+        """DELETE FROM programmes WHERE stop < :before
+           AND channelKey NOT IN (SELECT COALESCE(tvgId, name) FROM channels WHERE catchupDays > 0)"""
+    )
+    suspend fun deletePast(before: Long)
+
+    /** Old listings of channels that keep [days] days of catch-up. */
+    @Query(
+        """DELETE FROM programmes WHERE stop < :before AND channelKey IN (
+             SELECT COALESCE(tvgId, name) FROM channels GROUP BY COALESCE(tvgId, name) HAVING MAX(catchupDays) = :days)"""
+    )
+    suspend fun deleteArchived(days: Int, before: Long)
 
     /** Re-emits whenever the programmes table changes (e.g. an EPG refresh lands). */
     @Query("SELECT COUNT(*) FROM programmes")
     fun observeCount(): Flow<Int>
 
-    /** Guide keys that have something on in [from, until), from any source. */
-    /** Channels with listings from a real source (gap-fill rows, sourceId < 0, don't count). */
+    /** Channels with something on in [from, until) from a real source (gap-fill rows, sourceId < 0, don't count). */
     @Query("SELECT DISTINCT channelKey FROM programmes WHERE sourceId >= 0 AND stop > :from AND start < :until")
     suspend fun coveredKeys(from: Long, until: Long): List<String>
-
-    @Query("DELETE FROM programmes WHERE stop < :before")
-    suspend fun deleteEndedBefore(before: Long)
 
     /** Current + upcoming programmes for a channel. First row is "now" if start <= now. */
     @Query("SELECT * FROM programmes WHERE channelKey = :key AND stop > :now ORDER BY start LIMIT :limit")

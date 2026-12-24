@@ -16,8 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -116,7 +114,6 @@ private data class BeforeImport(val at: Long, val from: String, val export: Ferr
 object Backup {
     private const val TAG = "Backup"
     private const val KEPT = "before-import.json"
-    private const val TO_COME = "choices-to-come.json"
     private const val LOGINS_LEFT_OUT = 2
     private const val FEEDS = "backup guide links"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -379,13 +376,8 @@ object Backup {
         val sources = g.db.sources().all()
         val empty = sources.filter { it.lastRefreshed == 0L }.map { it.id }.toSet() // nothing downloaded yet
         val reload = sources.filter { !it.needsLogin && (it.id in plan.reload || it.id in empty) }.map { it.id }.toSet()
-        prefs(e, ids).forEach { (id, prefs) ->
-            // For the next download of this playlist to start from...
-            if (id in reload || id in empty) g.repository.seedPrefs(id, prefs)
-            // ...and for the channels that are here already, which may have to wait for that.
-            if (id !in empty) g.repository.applyPrefsNow(id, prefs)
-        }
-        rememberChoices(g, ids.filterValues { it in empty }.entries.associate { (ref, id) -> id to e.channels.filter { it.source == ref } })
+        // Kept for a playlist that hasn't loaded yet too, however long that takes.
+        prefs(e, ids).forEach { (id, prefs) -> g.repository.applyPrefsNow(id, prefs) }
 
         val skyChanged = groupsChanged || guide != listOf(s.skyLayout(), s.skyRegion(), s.skyOverrides())
         g.guideWork.later(
@@ -401,26 +393,6 @@ object Backup {
             sources = ids.size, channels = e.channels.size, removedSources = plan.remove.size,
             reloading = reload.size, needLogin = sources.filter { it.needsLogin }.map { it.name },
         )
-    }
-
-    // ---------- Favourites for playlists that haven't loaded yet. That can be hours away (something
-    // is playing) or days (it needs its login), and only the first download can put them in place.
-
-    private val choicesByPlaylist = MapSerializer(Long.serializer(), ListSerializer(ExportChannel.serializer()))
-
-    private suspend fun rememberChoices(g: AppGraph, choices: Map<Long, List<ExportChannel>>) = withContext(Dispatchers.IO) {
-        val f = file(g, TO_COME)
-        if (choices.values.all { it.isEmpty() }) f.delete() else f.writeText(json.encodeToString(choicesByPlaylist, choices))
-    }
-
-    /** After a restart: hands the choices to the repository again for the playlists still to load. */
-    suspend fun seedAgain(g: AppGraph) = withContext(Dispatchers.IO) {
-        val f = file(g, TO_COME)
-        if (!f.exists()) return@withContext
-        val empty = g.db.sources().all().filter { it.lastRefreshed == 0L }.map { it.id }.toSet()
-        val choices = runCatching { json.decodeFromString(choicesByPlaylist, f.readText()) }.getOrDefault(emptyMap()).filterKeys { it in empty }
-        choices.forEach { (id, channels) -> g.repository.seedPrefs(id, choices(id, channels)) }
-        if (choices.isEmpty()) f.delete()
     }
 
     // ---------- Undo

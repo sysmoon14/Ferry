@@ -2,6 +2,7 @@ package dev.sysmoon.ferry.server.routes
 
 import androidx.room.withTransaction
 import dev.sysmoon.ferry.GuideJobs
+import dev.sysmoon.ferry.GuideWork
 import dev.sysmoon.ferry.Logs
 import dev.sysmoon.ferry.data.BbcIplayer
 import dev.sysmoon.ferry.data.CatchupProbe
@@ -82,7 +83,7 @@ internal fun Route.guideRoutes(api: ApiContext) {
                 val changed = merge != g.settings.mergeDuplicates()
                 g.settings.setMergeDuplicates(merge)
                 // Merging happens at import, so re-import to apply it.
-                if (changed) g.guideWork.later(GuideJobs(sources = g.db.sources().all().filter { !it.needsLogin }.map { it.id }.toSet()))
+                if (changed) g.guideWork.later(GuideWork.everything(g.db.sources().all()))
             }
             o.sportsGuides?.let { on ->
                 val changed = on != g.settings.sportsGuides()

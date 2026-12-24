@@ -81,8 +81,8 @@ internal class ApiContext(val g: AppGraph) {
         allCompetitions = Competition.entries.map { CompetitionDto(it.name, it.label) },
         myTeams = g.settings.myTeams.first().toList(),
         guideComfortable = g.settings.guideComfortable.first(),
-        guideWaiting = g.guideWork.waiting().run { gaps || sources.isNotEmpty() },
-        guideWorking = g.guideWork.underway().run { gaps || sources.isNotEmpty() },
+        guideWaiting = g.guideWork.waiting().run { gaps || sources.isNotEmpty() || guides.isNotEmpty() },
+        guideWorking = g.guideWork.underway().run { gaps || sources.isNotEmpty() || guides.isNotEmpty() },
         guideGaps = g.repository.gapReport?.let { GuideGapsDto(it.missing, it.fromSky, it.fromBackup, it.errors, it.at, it.fromSportsGuides) },
     )
 

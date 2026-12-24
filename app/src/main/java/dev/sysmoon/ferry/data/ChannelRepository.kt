@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import dev.sysmoon.ferry.parse.M3uEntry
 import dev.sysmoon.ferry.parse.M3uParser
 import dev.sysmoon.ferry.parse.XmltvParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +30,9 @@ class ChannelRepository(
     val providerList: ProviderList = ProviderList(db, java.io.File(cacheDir, "provider")),
 ) {
     private val refreshLock = Mutex()
+    /** Held while a source's channel rows are worked out and written: seconds, not a whole refresh. */
+    private val rowsLock = Mutex()
+    private val gapLock = Mutex()
     private val xtream = XtreamClient(http)
 
     data class SkyReport(
@@ -93,13 +97,21 @@ class ChannelRepository(
 
         val matches = manual + byName.matches + bySchedule
         val unmatched = byName.unmatched.filter { u -> bySchedule.none { it.sky.number == u.number } }
-        db.withTransaction {
-            db.channels().clearSky()
-            matches.forEach { db.channels().setSky(it.channelId, it.sky.number, it.sky.section) }
-        }
+        placeSky(matches.associate { it.channelId to it.sky })
         val total = matches.size + unmatched.size
         skyReport = SkyReport(region, total, matches.size, unmatched, notes = notes)
         Logs.i(TAG, "Sky layout: matched ${matches.size} of $total for region $region (${bySchedule.size} by schedule)")
+    }
+
+    /** Writes the layout, touching only the channels whose place changed: mostly there are none. */
+    private suspend fun placeSky(places: Map<String, SkyLineup.SkyChannel>) = db.withTransaction {
+        val dao = db.channels()
+        val old = dao.skyPlaces().associateBy { it.id }
+        old.keys.filter { it !in places }.forEach { dao.setSky(it, null, null) }
+        places.forEach { (id, sky) ->
+            val at = old[id]
+            if (at?.skyNumber != sky.number || at.skySection != sky.section) dao.setSky(id, sky.number, sky.section)
+        }
     }
 
     /** Compares Sky's schedule for unmatched Sky channels with the playlist guide (next ~10 hours). */
@@ -144,291 +156,450 @@ class ChannelRepository(
     /**
      * Backup guide data for channels the provider's guide doesn't cover (next 6 hours empty):
      * Sky's own schedule for channels the Sky layout matched, then any backup XMLTV feeds,
-     * matched by guide ID or channel name. Never overrides the provider's listings.
+     * matched by guide ID or channel name. Never overrides the provider's listings. A feed that
+     * fails or comes back empty leaves the listings it gave last time.
      */
-    suspend fun fillGuideGaps() = withContext(Dispatchers.IO) {
-        // New rows replace old ones in place (same channel + start); whatever this pass doesn't
-        // rewrite is dropped at the end, so the guide never goes blank while it runs.
+    suspend fun fillGuideGaps() = gapLock.withLock { withContext(Dispatchers.IO) { fillGaps() } }
+
+    private suspend fun fillGaps() {
         val now = System.currentTimeMillis()
-        val generation = now
-        val covered = db.programmes().coveredKeys(now, now + 6 * 3_600_000L).toHashSet()
+        val covered = db.programmes().coveredKeys(now, now + 6 * HOUR).toHashSet()
         val missing = db.channels().guideRows().filter { it.epgKey !in covered }.distinctBy { it.epgKey }
-        val filled = HashSet<String>()
+        /** Which source filled each channel in this pass. */
+        val filled = HashMap<String, Long>()
         val errors = mutableListOf<String>()
 
         // 1. Sky's schedule, for Sky-matched channels.
-        if (settings.skyLayout()) runCatching {
-            val sidByNumber = sky.channels(settings.skyRegion()).associate { it.number to it.sid }
-            val wanted = missing.mapNotNull { r -> r.skyNumber?.let { sidByNumber[it] }?.takeIf { it.isNotBlank() }?.let { it to r.epgKey } }
-            if (wanted.isNotEmpty()) {
-                val today = java.time.LocalDate.now(java.time.ZoneId.of("Europe/London"))
-                val events = HashMap<String, MutableList<SkyLineup.SkyEvent>>()
-                for (day in listOf(today, today.plusDays(1))) {
-                    sky.schedules(wanted.map { it.first }, day).forEach { (sid, e) -> events.getOrPut(sid) { mutableListOf() } += e }
-                }
-                val programmes = wanted.flatMap { (sid, key) ->
-                    val list = events[sid].orEmpty().sortedBy { it.start }.distinctBy { it.start }
-                    list.mapIndexedNotNull { i, e ->
-                        val stop = if (e.durationMs > 0) e.start + e.durationMs else list.getOrNull(i + 1)?.start ?: (e.start + 1_800_000)
-                        if (stop < now - 3_600_000L) null
-                        else ProgrammeEntity(key, e.start, stop, e.title, e.synopsis, SKY_GUIDE_SOURCE, generation)
-                    }
-                }
-                programmes.chunked(BATCH).forEach { db.programmes().insert(it) }
-                filled += programmes.map { it.channelKey }
-            }
-        }.onFailure { errors += "Sky schedule: ${it.message ?: it.javaClass.simpleName}" }
+        val skyLayout = settings.skyLayout()
+        if (skyLayout) runCatching { fillFromSky(missing, now) }
+            .onSuccess { keys -> keys.forEach { filled[it] = SKY_GUIDE_SOURCE } }
+            .onFailure { errors += "Sky schedule: ${reason(it)}" }
         val fromSky = filled.size
 
         // 2. Backup XMLTV feeds, for whatever is still empty.
-        for (url in settings.backupEpgUrls()) {
+        val backups = settings.backupEpgUrls()
+        for (url in backups) {
             val left = missing.filter { it.epgKey !in filled }
             if (left.isEmpty()) break
             val byTvg = left.filter { it.tvgId != null }.groupBy({ it.tvgId!!.lowercase() }, { it.epgKey })
             val byName = left.groupBy({ SkyMatcher.canon(it.name) }, { it.epgKey })
-            val claimed = HashSet<String>()
-            val idMap = HashMap<String, List<String>>()
-            val batch = ArrayList<ProgrammeEntity>(BATCH)
             runCatching {
-                cachedFeed(url).use { input ->
-                    XmltvParser.parse(input, Xml.newPullParser(), accept = { it in idMap },
-                        onChannel = { id, names ->
-                            val keys = (byTvg[id.lowercase()] ?: names.firstNotNullOfOrNull { byName[SkyMatcher.canon(it)] })
-                                ?.filter { it !in claimed }
-                            if (!keys.isNullOrEmpty()) { idMap[id] = keys; claimed += keys }
-                        },
-                    ) { p ->
-                        if (p.stop < now - 3_600_000L) return@parse
-                        idMap[p.channel]?.forEach { key ->
-                            batch += ProgrammeEntity(key, p.start, p.stop, p.title, p.description, BACKUP_GUIDE_SOURCE, generation)
-                            filled += key
-                        }
-                        if (batch.size >= BATCH) { db.programmes().insert(batch.toList()); batch.clear() }
-                    }
+                fillFromFeed(cachedFeed(url), BACKUP_GUIDE_SOURCE, now - HOUR..Long.MAX_VALUE) { id, names ->
+                    byTvg[id.lowercase()] ?: names.firstNotNullOfOrNull { byName[SkyMatcher.canon(it)] }
                 }
-                if (batch.isNotEmpty()) db.programmes().insert(batch)
-            }.onFailure { errors += "${redact(url)}: ${it.message ?: it.javaClass.simpleName}" }
+            }.onSuccess { keys -> keys.forEach { filled[it] = BACKUP_GUIDE_SOURCE } }
+                .onFailure { errors += "${redact(url)}: ${reason(it)}" }
         }
         val fromBackup = filled.size - fromSky
-        val fromSports = if (settings.sportsGuides()) fillSportsGuides(covered, filled, now, generation, errors) else 0
-        for (source in listOf(SKY_GUIDE_SOURCE, BACKUP_GUIDE_SOURCE, SPORTS_GUIDE_SOURCE)) db.programmes().deleteStale(source, generation)
+
+        // 3. Other countries' guides, for sports channels.
+        val sports = if (settings.sportsGuides()) fillSportsGuides(covered, filled, now, errors) else emptySet()
+        val fromSports = filled.size - fromSky - fromBackup
+
+        // A channel the provider covers again, or another source filled, no longer needs these.
+        dropGaps(SKY_GUIDE_SOURCE, if (skyLayout) missing.filter { it.skyNumber != null }.map { it.epgKey } else emptyList(), filled)
+        dropGaps(BACKUP_GUIDE_SOURCE, if (backups.isNotEmpty()) missing.map { it.epgKey } else emptyList(), filled)
+        dropGaps(SPORTS_GUIDE_SOURCE, sports, filled)
+        dropOldFeeds(now)
         gapReport = GapReport(missing.size, fromSky, fromBackup, errors, fromSportsGuides = fromSports)
         Logs.i(TAG, "Guide gaps: ${missing.size} empty, Sky filled $fromSky, backup feeds $fromBackup, sports guides $fromSports")
+    }
+
+    /** Removes a gap source's listings on every channel but those in [wanted] that no other source has filled. */
+    private suspend fun dropGaps(source: Long, wanted: Collection<String>, filled: Map<String, Long>) {
+        val keep = wanted.filterTo(HashSet()) { (filled[it] ?: source) == source }
+        val unwanted = db.programmes().keysOf(source).filter { it !in keep }
+        if (unwanted.isNotEmpty()) db.withTransaction { unwanted.chunked(CHUNK).forEach { db.programmes().deleteKeys(source, it) } }
+    }
+
+    private suspend fun fillFromSky(missing: List<GuideRow>, now: Long): Set<String> {
+        val sidByNumber = sky.channels(settings.skyRegion()).associate { it.number to it.sid }
+        val wanted = missing.mapNotNull { r -> r.skyNumber?.let { sidByNumber[it] }?.takeIf { it.isNotBlank() }?.let { it to r.epgKey } }
+        if (wanted.isEmpty()) return emptySet()
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Europe/London"))
+        val days = listOf(today, today.plusDays(1)).map { day -> sky.schedules(wanted.map { it.first }, day) }
+        val writer = ListingWriter(db.programmes(), SKY_GUIDE_SOURCE)
+        for ((sid, key) in wanted) {
+            val list = days.flatMap { it[sid].orEmpty() }.sortedBy { it.start }.distinctBy { it.start }
+            list.forEachIndexed { i, e ->
+                val stop = if (e.durationMs > 0) e.start + e.durationMs else list.getOrNull(i + 1)?.start ?: (e.start + HOUR / 2)
+                if (stop >= now - HOUR) writer.add(ProgrammeEntity(key, e.start, stop, e.title, e.synopsis, SKY_GUIDE_SOURCE))
+            }
+        }
+        // A day that didn't arrive says nothing about what is on then.
+        val incomplete = wanted.filter { (sid, _) -> days.any { it[sid].isNullOrEmpty() } }.mapTo(HashSet()) { it.second }
+        db.withTransaction { writer.finish(incomplete) }
+        return writer.listed
+    }
+
+    /**
+     * Fills channels from an XMLTV [feed]. [keysFor] says which guide keys a feed channel covers;
+     * the first feed channel to cover a key keeps it. [times] bounds the listings kept: from its
+     * start (by when they end) to its end (by when they begin).
+     */
+    private suspend fun fillFromFeed(feed: InputStream, source: Long, times: LongRange, keysFor: (id: String, names: List<String>) -> List<String>?): Set<String> {
+        val claimed = HashSet<String>()
+        val idMap = HashMap<String, List<String>>()
+        val writer = ListingWriter(db.programmes(), source)
+        feed.use { input ->
+            XmltvParser.parse(input, Xml.newPullParser(), accept = { it in idMap },
+                onChannel = { id, names ->
+                    val keys = keysFor(id, names)?.filter { it !in claimed }
+                    if (!keys.isNullOrEmpty()) { idMap[id] = keys; claimed += keys }
+                },
+            ) { p ->
+                if (p.stop < times.first || p.start > times.last) return@parse
+                idMap[p.channel]?.forEach { key -> writer.add(ProgrammeEntity(key, p.start, p.stop, p.title, p.description, source)) }
+            }
+        }
+        db.withTransaction { writer.finish() }
+        return writer.listed
     }
 
     /**
      * Sports channels without listings, hidden groups included, from other countries' guides
      * (beIN's own feed, then up to [MAX_COUNTRY_FEEDS] countries: football-rights markets first).
-     * Only the next two days are kept, to keep the database small.
+     * Only the next two days are kept, to keep the database small. Returns every channel these
+     * guides are for, and adds those they had listings for to [filled].
      */
-    private suspend fun fillSportsGuides(covered: Set<String>, alreadyFilled: Set<String>, now: Long, generation: Long, errors: MutableList<String>): Int {
+    private suspend fun fillSportsGuides(covered: Set<String>, filled: MutableMap<String, Long>, now: Long, errors: MutableList<String>): Set<String> {
         data class Row(val key: String, val tvg: String?, val name: String, val country: String?)
-        val rows = db.channels().allPrimaries()
-            .filter { it.epgKey !in covered && it.epgKey !in alreadyFilled && TeamNames.isSportsChannel(it) }
+        val rows = db.channels().namedKeys()
+            .filter { it.epgKey !in covered && it.epgKey !in filled && isSports(it) }
             .map { Row(it.epgKey, it.tvgId, it.name, SportsGuides.country(it.name, it.groupTitle, it.tvgId)) }
             .distinctBy { it.key }
-        if (rows.isEmpty()) return 0
+        if (rows.isEmpty()) return emptySet()
         // Countries that have unguided sports channels, football-rights markets first, then by count.
         val counts = rows.mapNotNull { it.country }.groupingBy { it }.eachCount()
         val feeds = listOf(SportsGuides.BEIN) + counts.keys.sortedWith(
             compareBy<String> { SportsGuides.FOOTBALL_PRIORITY.indexOf(it).let { i -> if (i < 0) 999 else i } }
                 .thenByDescending { counts[it] }
         ).take(MAX_COUNTRY_FEEDS)
-        val filled = HashSet<String>()
         // epgshare01's file names change now and then (US1 went away): read its listing (daily).
         val index = runCatching {
-            cachedFeed(SportsGuides.INDEX_URL, maxAgeMs = 24 * 3_600_000L).use { SportsGuides.parseIndex(it.reader().readText()) }
+            cachedFeed(SportsGuides.INDEX_URL, maxAgeMs = 24 * HOUR).use { SportsGuides.parseIndex(it.reader().readText()) }
         }.getOrNull()?.takeIf { it.isNotEmpty() }
         for (code in feeds) for (file in SportsGuides.filesFor(code, index)) {
             val left = rows.filter { it.key !in filled && (code == SportsGuides.BEIN || it.country == code) }
             if (left.isEmpty()) continue
             val byId = left.filter { it.tvg != null }.groupBy({ SportsGuides.idKey(it.tvg!!) }, { it })
             val byName = left.groupBy({ SportsGuides.nameKey(it.name) }, { it })
-            val claimed = HashSet<String>()
-            val idMap = HashMap<String, List<String>>()
-            val batch = ArrayList<ProgrammeEntity>(BATCH)
             runCatching {
-                cachedFeed(SportsGuides.fileUrl(file)).use { input ->
-                    XmltvParser.parse(input, Xml.newPullParser(), accept = { it in idMap },
-                        onChannel = { id, names ->
-                            // Same-named channels exist in many countries (beIN Sports 1 FR/US/MENA…).
-                            val feedCountry = SportsGuides.feedCountry(id) ?: code.takeIf { it != SportsGuides.BEIN }
-                            val matches = (byId[SportsGuides.idKey(id)]
-                                ?: names.firstNotNullOfOrNull { n -> byName[SportsGuides.nameKey(n)] }
-                                    ?.filter { r -> r.country == null || feedCountry == null || r.country == feedCountry })
-                                ?.map { it.key }?.filter { it !in claimed }
-                            if (!matches.isNullOrEmpty()) { idMap[id] = matches; claimed += matches }
-                        },
-                    ) { p ->
-                        if (p.stop < now - 6 * 3_600_000L || p.start > now + 2 * 86_400_000L) return@parse
-                        idMap[p.channel]?.forEach { key ->
-                            batch += ProgrammeEntity(key, p.start, p.stop, p.title, p.description, SPORTS_GUIDE_SOURCE, generation)
-                            filled += key
-                        }
-                        if (batch.size >= BATCH) { db.programmes().insert(batch.toList()); batch.clear() }
-                    }
+                fillFromFeed(cachedFeed(SportsGuides.fileUrl(file)), SPORTS_GUIDE_SOURCE, now - 6 * HOUR..now + 2 * DAY) { id, names ->
+                    // Same-named channels exist in many countries (beIN Sports 1 FR/US/MENA…).
+                    val feedCountry = SportsGuides.feedCountry(id) ?: code.takeIf { it != SportsGuides.BEIN }
+                    (byId[SportsGuides.idKey(id)]
+                        ?: names.firstNotNullOfOrNull { n -> byName[SportsGuides.nameKey(n)] }
+                            ?.filter { r -> r.country == null || feedCountry == null || r.country == feedCountry })
+                        ?.map { it.key }
                 }
-                if (batch.isNotEmpty()) db.programmes().insert(batch)
-            }.onFailure { errors += "Sports guide $file: ${it.message ?: it.javaClass.simpleName}" }
+            }.onSuccess { keys -> keys.forEach { filled[it] = SPORTS_GUIDE_SOURCE } }
+                .onFailure { errors += "Sports guide $file: ${reason(it)}" }
         }
-        return filled.size
+        return rows.mapTo(HashSet()) { it.key }
     }
 
-    /** Backup feeds are big and change slowly: download at most every 6 hours. */
-    private fun cachedFeed(url: String, maxAgeMs: Long = 6 * 3_600_000L): InputStream {
-        val file = java.io.File(cacheDir, "backup_epg_" + Integer.toHexString(url.hashCode()))
+    private fun isSports(row: NamedKey) =
+        TeamNames.isSportsChannel(ChannelEntity("", 0, row.name, row.tvgId, null, row.groupTitle, "", 0, null))
+
+    /** Backup feeds are big and change slowly: download at most every 6 hours. The last copy serves when a download fails. */
+    private fun cachedFeed(url: String, maxAgeMs: Long = 6 * HOUR): InputStream {
+        val file = java.io.File(cacheDir, FEED_PREFIX + Integer.toHexString(url.hashCode()))
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > maxAgeMs) {
-            val response = http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute()
-            response.use {
-                if (!it.isSuccessful) error("HTTP ${it.code}")
-                val tmp = java.io.File(file.path + ".part")
-                tmp.outputStream().use { out -> it.body!!.byteStream().copyTo(out) }
-                tmp.renameTo(file)
+            runCatching { download(url, file) }.onFailure {
+                if (!file.exists()) throw it
+                Logs.w(TAG, "${redact(url)}: ${reason(it)}. Using the copy from ${java.util.Date(file.lastModified())}")
             }
         }
         return gunzipIfNeeded(BufferedInputStream(file.inputStream()))
     }
 
+    private fun download(url: String, file: java.io.File) {
+        val response = http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute()
+        response.use {
+            if (!it.isSuccessful) error("HTTP ${it.code}")
+            val tmp = java.io.File(file.path + ".part")
+            tmp.outputStream().use { out -> it.body!!.byteStream().copyTo(out) }
+            tmp.renameTo(file)
+        }
+    }
+
+    /** Feeds no longer used, or too old to have anything left to show. */
+    private fun dropOldFeeds(now: Long) {
+        cacheDir.listFiles { f -> f.name.startsWith(FEED_PREFIX) && now - f.lastModified() > 7 * DAY }?.forEach { it.delete() }
+    }
+
     suspend fun addSource(source: SourceEntity): Long = db.sources().insert(source)
 
-    private val seededPrefs = java.util.concurrent.ConcurrentHashMap<Long, List<ChannelPrefs>>()
+    // ---- The user's choices
 
-    /** Favourites / hidden / order to apply on [sourceId]'s next refresh (settings import). */
-    fun seedPrefs(sourceId: Long, prefs: List<ChannelPrefs>) { seededPrefs[sourceId] = prefs }
+    /**
+     * Imported favourites / hidden / order for [sourceId], in place of the ones here. They are
+     * stored at once, and show from the source's next refresh or [applyPrefsNow].
+     */
+    suspend fun seedPrefs(sourceId: Long, prefs: List<ChannelPrefs>) = db.withTransaction {
+        db.channels().deleteChoices(sourceId)
+        ChannelChoices.imported(sourceId, prefs).chunked(CHUNK).forEach { db.channels().saveChoices(it) }
+    }
+
+    /**
+     * Makes a source's channels match [prefs] straight away, without downloading anything: the
+     * stored playlist is sorted into rows again under the current groups and settings. The Sky
+     * layout isn't matched again; call [applySky] once every source is done.
+     */
+    suspend fun applyPrefsNow(sourceId: Long, prefs: List<ChannelPrefs>) = withContext(Dispatchers.IO) {
+        seedPrefs(sourceId, prefs)
+        if (db.channels().countForSource(sourceId) > 0) writeRows(sourceId) { playlistRows(sourceId) }
+        Unit
+    }
+
+    /** A source's rows as its playlist gave them, before merging and the user's choices. */
+    private suspend fun playlistRows(sourceId: Long): List<ChannelEntity> {
+        val order = providerList.order(sourceId)
+        return db.channels().forSource(sourceId).map { row ->
+            val listed = order[row.id]
+            row.copy(
+                groupTitle = if (listed != null) listed.value else row.groupTitle, position = listed?.index ?: row.position,
+                primaryId = null, streamCount = 1, rowCatchupDays = 0, skyNumber = null, skySection = null,
+                favourite = false, hidden = false, sortOrder = Int.MAX_VALUE,
+            )
+        }.sortedBy { it.position }
+    }
+
+    /** Hides or shows one group, now and after every refresh. Hiding it hides channels shown by hand too. */
+    suspend fun setGroupHidden(group: String, hidden: Boolean) {
+        val before = settings.hiddenGroups()
+        settings.setHiddenGroups(if (hidden) before + group else before - group)
+        db.withTransaction {
+            if (hidden) { db.channels().forgetShown(listOf(group)); db.channels().hideGroups(listOf(group)) }
+            else db.channels().showGroups(listOf(group))
+        }
+    }
+
+    /** Shows only [visible] groups, now and after every refresh. Channels hidden or shown one at a time stay so. */
+    suspend fun showOnlyGroups(visible: Set<String>) {
+        val all = db.channels().groups()
+        val before = settings.hiddenGroups()
+        val hidden = ChannelChoices.groupsToHide(all, visible, before)
+        settings.setHiddenGroups(hidden)
+        db.withTransaction {
+            (hidden - before).chunked(CHUNK).forEach { db.channels().forgetShown(it) }
+            hidden.chunked(CHUNK).forEach { db.channels().hideGroups(it) }
+            all.filter { it !in hidden }.chunked(CHUNK).forEach { db.channels().showGroups(it) }
+        }
+    }
 
     suspend fun deleteSource(id: Long) {
         db.withTransaction {
+            // Another playlist with the same guide may have left some of its listings to this one.
+            if (db.channels().sharesGuide(id)) db.sources().guidesWanted()
             db.channels().deleteForSource(id)
+            db.channels().deleteChoices(id)
             db.programmes().deleteForSource(id)
             db.sources().delete(id)
         }
         providerList.delete(id)
     }
 
-    /** Refresh every source whose refresh interval has elapsed (or all, if [force]). */
-    suspend fun refreshDue(force: Boolean = false) {
-        val now = System.currentTimeMillis()
-        db.sources().all()
-            .filter { force || now - it.lastRefreshed > it.refreshHours * 3_600_000L }
-            .forEach { refresh(it.id) }
-        db.programmes().deleteEndedBefore(now - 8 * 86_400_000L) // catch-up archive window
-    }
+    // ---- Refreshing
 
-    suspend fun refresh(sourceId: Long) = refreshLock.withLock {
-        withContext(Dispatchers.IO) {
-            val src = db.sources().get(sourceId) ?: return@withContext
-            try {
-                val (playlistUrl, epgUrl) = resolveUrls(src)
-                val started = System.currentTimeMillis()
-                var timezone = src.serverTimezone
-                val count = when (src.type) {
-                    SourceType.XTREAM -> {
-                        val live = xtream.liveChannels(
-                            XtreamClient.Account(src.url.trimEnd('/'), src.username.orEmpty(), src.password.orEmpty())
-                        )
-                        timezone = live.timezone ?: timezone
-                        storeChannels(src, live.entries.asSequence())
-                    }
-                    SourceType.M3U -> refreshChannels(src, playlistUrl)
-                    SourceType.BBC -> storeChannels(src, bbc.entries(bbcRegion(src)).asSequence())
-                }
-                Logs.i(TAG, "${src.name}: $count channels in ${System.currentTimeMillis() - started}ms")
-                if (src.type == SourceType.BBC) refreshBbcSchedules(src)
-                else epgUrl?.let { refreshEpg(src, it) }
-                db.sources().update(
-                    src.copy(
-                        lastRefreshed = System.currentTimeMillis(), lastError = null, channelCount = count,
-                        serverTimezone = timezone,
-                    )
-                )
-            } catch (e: Exception) {
-                Logs.w(TAG, "Refresh failed for ${src.name}", e)
-                db.sources().update(src.copy(lastError = e.message ?: e.javaClass.simpleName))
+    /**
+     * Refreshes the sources [ids] in turn, and only the guides of [guidesOnly], then lays out Sky and fills
+     * guide gaps once for all of them. When, and that it isn't twice at once, is up to GuideWork.
+     */
+    suspend fun refreshAll(ids: Set<Long>, guidesOnly: Set<Long> = emptySet()) {
+        if (ids.isEmpty() && guidesOnly.isEmpty()) return
+        refreshLock.withLock {
+            withContext(Dispatchers.IO) {
+                // Channels first: they take seconds, and a guide can take minutes.
+                val results = ids.associateWith { refreshChannels(it) }
+                val newRows = results.values.any { it == true }
+                if (newRows) layOutSky()
+                val guides = ids.filter { results[it] != null } + (guidesOnly - ids)
+                // Nothing could be reached: the gaps are as they were, until the backup feeds are due again.
+                if (guides.isEmpty() && System.currentTimeMillis() - (gapReport?.at ?: 0) < 6 * HOUR) return@withContext
+                val newListings = guides.map { refreshGuide(it) }.any { it }
+                // Again only if there are new listings to compare with Sky's schedule.
+                if (!newRows || newListings) layOutSky()
+                runCatching { fillGuideGaps() }.onFailure { Logs.w(TAG, "Guide gap fill failed", it) }
+                runCatching { dropOldListings() }.onFailure { Logs.w(TAG, "Couldn't clear old listings", it) }
             }
-            runCatching { applySky() }.onFailure { Logs.w(TAG, "Sky layout failed", it) }
-            runCatching { fillGuideGaps() }.onFailure { Logs.w(TAG, "Guide gap fill failed", it) }
         }
     }
 
-    // MERGE: stub (each source, then the Sky layout and guide gaps once)
-    suspend fun refreshAll(ids: List<Long>) = ids.forEach { refresh(it) }
+    private suspend fun layOutSky() = runCatching { applySky() }.onFailure { Logs.w(TAG, "Sky layout failed", it) }
 
-    // MERGE: stub (the listed channels get these choices, every other row goes back to what its group says)
-    suspend fun applyPrefsNow(sourceId: Long, prefs: List<ChannelPrefs>) { seedPrefs(sourceId, prefs); refresh(sourceId) }
-
-    private suspend fun refreshChannels(src: SourceEntity, url: String): Int =
-        open(url).bufferedReader().use { reader ->
-            // Xtream-style M3Us also list films and series; Ferry is live TV only.
-            storeChannels(src, M3uParser.parse(reader).filterNot { it.isVod() })
+    /** Whether any channel changed, or null if the refresh failed (the source says why). */
+    private suspend fun refreshChannels(sourceId: Long): Boolean? {
+        val src = db.sources().get(sourceId) ?: return null
+        try {
+            val started = System.currentTimeMillis()
+            var timezone: String? = null
+            val stored = when (src.type) {
+                SourceType.XTREAM -> {
+                    val live = xtream.liveChannels(XtreamClient.Account(src.url.trimEnd('/'), src.username.orEmpty(), src.password.orEmpty()))
+                    // Without groups every hidden one would come back.
+                    check(live.grouped || !db.channels().hasGroups(src.id)) { "The provider didn't send its groups, so Ferry kept the old list" }
+                    timezone = live.timezone
+                    storeChannels(src, live.entries.asSequence())
+                }
+                SourceType.M3U -> open(resolveUrls(src).first).bufferedReader().use { reader ->
+                    // Xtream-style M3Us also list films and series; Ferry is live TV only.
+                    storeChannels(src, M3uParser.parse(reader).filterNot { it.isVod() })
+                }
+                SourceType.BBC -> storeChannels(src, bbc.entries(bbcRegion(src)).asSequence())
+            }
+            val now = System.currentTimeMillis()
+            Logs.i(TAG, "${src.name}: ${stored.count} channels in ${now - started}ms")
+            db.sources().channelsDone(src.id, src.url, now, stored.count, timezone)
+            return stored.changed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ShortPlaylist) {
+            Logs.w(TAG, "${src.name}: ${e.message}")
+            db.sources().channelsRefused(src.id, e.count, e.message)
+        } catch (e: Exception) {
+            Logs.w(TAG, "Refresh failed for ${src.name}", e)
+            db.sources().channelsFailed(src.id, reason(e))
         }
+        return null
+    }
 
-    private suspend fun storeChannels(src: SourceEntity, entries: Sequence<M3uEntry>): Int {
-        // Keep favourites / hidden / ordering when the provider reshuffles the playlist. After an
-        // import, the imported choices replace this device's own.
-        val prefs = seededPrefs.remove(src.id) ?: db.channels().prefsForSource(src.id)
-        val existing = prefs.associateBy { it.id }
-        // A renamed channel gets a new id (it hashes the name); find its prefs by stream instead.
-        val existingByStream = prefs.associateBy { streamKey(src.id, it.streamUrl) }
-        val hiddenGroups = settings.hiddenGroups()
+    /** Whether any listing changed. A failure is noted on the source and tried again later, on its own. */
+    private suspend fun refreshGuide(sourceId: Long): Boolean {
+        val src = db.sources().get(sourceId) ?: return false
+        val changed = try {
+            val writer = when (src.type) {
+                SourceType.BBC -> refreshBbcSchedules(src)
+                else -> resolveUrls(src).second?.let { refreshEpg(src, it) }
+            }
+            writer?.let { Logs.i(TAG, "${src.name}: guide for ${it.listed.size} channels, ${it.changes} changes") }
+            db.sources().guideDone(src.id)
+            writer != null && writer.changes > 0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logs.w(TAG, "Guide failed for ${src.name}", e)
+            db.sources().guideFailed(src.id, "Guide: ${reason(e)}", System.currentTimeMillis() + guideRetryDelay(src.guideFailures))
+            true // some of it may have been written
+        }
+        // Deleted while its guide was downloading: no refresh or delete would ever clear these.
+        if (db.sources().get(src.id) == null) db.programmes().deleteForSource(src.id)
+        return changed
+    }
+
+    /** A playlist much shorter than last time: more likely a provider's bad day than its new line-up. */
+    private class ShortPlaylist(val count: Int, previous: Int) : Exception() {
+        override val message = "The playlist came back with only $count channels instead of $previous, so Ferry kept the old list. " +
+            "If the next refresh finds the same, Ferry will use it."
+    }
+
+    private class Stored(val count: Int, val changed: Boolean)
+
+    private suspend fun storeChannels(src: SourceEntity, entries: Sequence<M3uEntry>): Stored {
         // Entries with the same name and guide ID (backup copies, or regions a provider names
         // alike) each keep a row: the second gets "<id>-2" and so on, and duplicate merging folds
         // them into one channel with the rest as alternative streams.
         val seen = HashMap<String, Int>()
         val parsed = entries
-            .mapIndexed { index, entry ->
-                val occurrence = seen.merge(channelId(src.id, entry), 1, Int::plus)!!
-                entry.toChannel(src.id, index, existing, hiddenGroups, existingByStream, occurrence)
-            }
+            .mapIndexed { index, entry -> entry.toChannel(src.id, index, seen.merge(channelId(src.id, entry), 1, Int::plus)!!) }
             .toList()
         require(parsed.isNotEmpty()) { "No live channels found" }
-        val channels = Duplicates.merge(parsed, settings.mergeDuplicates())
-        Logs.i(TAG, "${src.name}: ${channels.count { it.primaryId != null }} duplicate streams folded")
-        db.withTransaction {
-            // Deleted while its playlist was downloading: writing now would leave channels for a
-            // source that no longer exists, which no refresh or delete would ever clear.
-            check(db.sources().get(src.id) != null) { "${src.name} was removed during the refresh" }
-            db.channels().deleteForSource(src.id)
-            channels.chunked(500).forEach { db.channels().upsert(it) }
-        }
+        val previous = db.channels().countForSource(src.id)
+        if (tooShort(parsed.size, previous, db.sources().get(src.id)?.refusedCount ?: 0)) throw ShortPlaylist(parsed.size, previous)
+        val stored = writeRows(src.id) { parsed }
         // Before merging, rows still have the playlist's own categories and order.
         runCatching { providerList.save(src.id, parsed.map { ProviderList.Entry(it.groupTitle?.takeIf(String::isNotBlank), it.id) }) }
             .onFailure { Logs.w(TAG, "Couldn't save the provider list for ${src.name}", it) }
-        return channels.count { it.primaryId == null }
+        return stored
     }
 
-    private suspend fun refreshBbcSchedules(src: SourceEntity) {
-        val generation = System.currentTimeMillis()
-        val programmes = bbc.schedules(bbcRegion(src), src.id).map { it.copy(generation = generation) }
-        programmes.chunked(BATCH).forEach { db.programmes().insert(it) }
-        db.programmes().deleteStale(src.id, generation)
-        Logs.i(TAG, "${src.name}: ${programmes.size} BBC schedule entries")
+    /** Turns a [playlist] into a source's channel rows: the user's choices, merged duplicates and Sky places put back. */
+    private suspend fun writeRows(sourceId: Long, playlist: suspend () -> List<ChannelEntity>): Stored = rowsLock.withLock {
+        val dao = db.channels()
+        val channels = playlist()
+        val merging = settings.mergeDuplicates()
+        var stored: Stored? = null
+        while (stored == null) {
+            val choices = dao.choices(sourceId)
+            val hiddenGroups = settings.hiddenGroups()
+            val gone = ChannelChoices.missing(choices, channels).map { it.channelId }
+            val passed = ChannelChoices.passOn(choices, channels, gone.chunked(CHUNK).flatMap { dao.rowsOf(it) })
+            val applied = ChannelChoices.apply(channels, choices - passed.drop.toSet() + passed.save, hiddenGroups, merging)
+            val merged = Duplicates.merge(applied.channels, merging)
+            stored = db.withTransaction {
+                // Deleted while its playlist was downloading: writing now would leave channels for a
+                // source that no longer exists, which no refresh or delete would ever clear.
+                check(db.sources().get(sourceId) != null) { "The playlist was removed during the refresh" }
+                // Something was hidden or starred meanwhile: work it out again rather than undo it.
+                if (dao.choices(sourceId) != choices || settings.hiddenGroups() != hiddenGroups) return@withTransaction null
+                dao.apply(passed)
+                dao.apply(applied.edit)
+                val changed = replaceRows(sourceId, SkyMatcher.keepPlaces(merged, dao.skyPlaces().filter { it.sourceId == sourceId }))
+                Stored(merged.count { it.primaryId == null }, changed)
+            }
+        }
+        stored
+    }
+
+    /** Writes only the rows that differ, so lists on screen aren't rebuilt for nothing. True if any did. */
+    private suspend fun replaceRows(sourceId: Long, rows: List<ChannelEntity>): Boolean {
+        val dao = db.channels()
+        val old = dao.idsForSource(sourceId).toHashSet()
+        val gone = old - rows.mapTo(HashSet()) { it.id }
+        gone.chunked(CHUNK).forEach { dao.deleteIds(it) }
+        var changed = gone.isNotEmpty()
+        for (some in rows.chunked(CHUNK)) {
+            val stored = if (old.isEmpty()) emptyMap() else dao.byIds(some.map { it.id }).associateBy { it.id }
+            val different = some.filter { stored[it.id] != it }
+            if (different.isNotEmpty()) { dao.upsert(different); changed = true }
+        }
+        return changed
+    }
+
+    private suspend fun refreshBbcSchedules(src: SourceEntity): ListingWriter {
+        val schedules = bbc.schedules(bbcRegion(src), src.id)
+        if (schedules.programmes.isEmpty()) error(schedules.error ?: "BBC iPlayer sent no schedules")
+        val writer = ListingWriter(db.programmes(), src.id)
+        val recent = System.currentTimeMillis() - HOUR
+        schedules.programmes.forEach { if (it.stop >= recent) writer.add(it) }
+        db.withTransaction { writer.finish(schedules.incomplete) }
+        return writer
     }
 
     private fun bbcRegion(src: SourceEntity) =
         src.url.takeIf { it in BbcIplayer.REGIONS } ?: BbcIplayer.DEFAULT_REGION
 
-    private suspend fun refreshEpg(src: SourceEntity, url: String) {
+    private suspend fun refreshEpg(src: SourceEntity, url: String): ListingWriter {
         val keys = db.channels().epgKeys(src.id).toHashSet()
         val now = System.currentTimeMillis()
-        val cutoff = now - 3_600_000L
         // Channels with catch-up keep their past programmes for the archive window (max 7 days).
-        val archive = db.channels().catchupKeys(src.id)
-            .associate { it.epgKey to now - it.days.coerceAtMost(7) * 86_400_000L }
-        val batch = ArrayList<ProgrammeEntity>(BATCH)
-        val generation = now
+        val archive = db.channels().catchupKeys().associate { it.epgKey to now - archiveMs(it.days) }
+        // Hidden channels only need a guide to be looked at when shown again, except sports: the
+        // football finder searches those days ahead.
+        val hidden = db.channels().hiddenKeys(src.id).groupBy { it.epgKey }
+        val brief = HashMap<String, Boolean>()
+        val writer = ListingWriter(db.programmes(), src.id)
         open(url).use { input ->
             XmltvParser.parse(input, Xml.newPullParser(), accept = { it in keys }) { p ->
-                if (p.stop < (archive[p.channel] ?: cutoff)) return@parse
-                batch += ProgrammeEntity(p.channel, p.start, p.stop, p.title, p.description, src.id, generation)
-                if (batch.size >= BATCH) {
-                    db.programmes().insert(batch.toList())
-                    batch.clear()
-                }
+                if (p.stop < (archive[p.channel] ?: (now - HOUR))) return@parse
+                if (p.start > now + 2 * DAY && brief.getOrPut(p.channel) { hidden[p.channel]?.none(::isSports) ?: false }) return@parse
+                writer.add(ProgrammeEntity(p.channel, p.start, p.stop, p.title, p.description, src.id))
             }
         }
-        if (batch.isNotEmpty()) db.programmes().insert(batch)
-        // Listings the feed no longer carries (and anything older than the archive window).
-        db.programmes().deleteStale(src.id, generation)
+        db.withTransaction { writer.finish(); writer.dropUnlisted(keys, now) }
+        if (writer.listed.isEmpty() && db.programmes().hasUpcoming(src.id, now)) error("the provider sent an empty guide, so Ferry kept the old one")
+        return writer
+    }
+
+    /** Listings past their channel's catch-up window, and those of channels no playlist has any more. */
+    private suspend fun dropOldListings() {
+        val now = System.currentTimeMillis()
+        val dao = db.programmes()
+        val channels = db.channels().allEpgKeys().toHashSet()
+        dao.keys().filter { it !in channels }.chunked(CHUNK).forEach { dao.deleteAll(it) }
+        dao.deletePast(now - HOUR)
+        db.channels().catchupKeys().map { it.days }.distinct().forEach { dao.deleteArchived(it, now - archiveMs(it)) }
     }
 
     private fun open(url: String): InputStream {
@@ -450,7 +621,11 @@ class ChannelRepository(
 
     companion object {
         private const val TAG = "ChannelRepository"
-        private const val BATCH = 2_000
+        /** Rows per statement: SQLite takes 999 variables. */
+        private const val CHUNK = 500
+        private const val HOUR = 3_600_000L
+        private const val DAY = 24 * HOUR
+        private const val FEED_PREFIX = "backup_epg_"
         /** Pseudo source ids for backup guide data, so each fill can replace its own rows. */
         const val SKY_GUIDE_SOURCE = -1L
         const val BACKUP_GUIDE_SOURCE = -2L
@@ -472,10 +647,30 @@ class ChannelRepository(
 
         private fun enc(s: String?) = URLEncoder.encode(s.orEmpty(), "UTF-8")
 
+        private val LOGIN_QUERY = Regex("(username|password)=[^&]*")
+        private val LOGIN_PATH = Regex("/(live|movie|series)/[^/]+/[^/]+/")
+
         /** Never log or surface credentials in errors. */
         fun redact(url: String) = url
-            .replace(Regex("(username|password)=[^&]*"), "$1=***")
-            .replace(Regex("/(live|movie|series)/[^/]+/[^/]+/"), "/$1/***/***/")
+            .replace(LOGIN_QUERY, "$1=***")
+            .replace(LOGIN_PATH, "/$1/***/***/")
+
+        private fun reason(e: Throwable) = e.message ?: e.javaClass.simpleName
+
+        private fun archiveMs(days: Int) = days.coerceAtMost(7) * DAY
+
+        /**
+         * Whether to turn down a playlist of [count] channels when the source had [previous]:
+         * under half of a big list, unless the last refresh ([refused]) came back about as short
+         * or the source's address has changed since.
+         */
+        fun tooShort(count: Int, previous: Int, refused: Int): Boolean = when {
+            previous < 200 || count * 2 >= previous || refused == SourceEntity.ANY_SIZE -> false
+            else -> refused == 0 || kotlin.math.abs(count - refused) > maxOf(10, refused / 10)
+        }
+
+        /** How long to wait after a guide has failed [failures] times before: half an hour, doubling to 8 hours. */
+        fun guideRetryDelay(failures: Int): Long = (HOUR / 2) shl failures.coerceIn(0, 4)
 
         private val VOD_PATH = Regex("/(movie|series)/[^/]+/[^/]+/")
         private val VOD_EXT = Regex("\\.(mkv|mp4|avi|m4v)(\\?.*)?$", RegexOption.IGNORE_CASE)
@@ -489,31 +684,18 @@ class ChannelRepository(
             return digest.take(8).joinToString("") { "%02x".format(it) }
         }
 
-        fun M3uEntry.toChannel(
-            sourceId: Long,
-            index: Int,
-            existing: Map<String, ChannelPrefs>,
-            hiddenGroups: Set<String> = emptySet(),
-            existingByStream: Map<String, ChannelPrefs> = emptyMap(),
-            occurrence: Int = 1,
-        ): ChannelEntity {
-            val id = channelId(sourceId, this).let { if (occurrence > 1) "$it-$occurrence" else it }
-            val prev = existing[id] ?: existingByStream[streamKey(sourceId, url)]
-            return ChannelEntity(
-                id = id,
-                sourceId = sourceId,
-                name = name,
-                tvgId = tvgId,
-                logo = logo,
-                groupTitle = group,
-                streamUrl = url,
-                position = index,
-                number = number,
-                catchupDays = catchupDays ?: 0,
-                favourite = prev?.favourite ?: false,
-                hidden = prev?.hidden ?: (group != null && group in hiddenGroups),
-                sortOrder = prev?.sortOrder ?: Int.MAX_VALUE,
-            )
-        }
+        /** The channel as the playlist has it; [ChannelChoices] adds what the user chose. */
+        fun M3uEntry.toChannel(sourceId: Long, index: Int, occurrence: Int = 1): ChannelEntity = ChannelEntity(
+            id = channelId(sourceId, this).let { if (occurrence > 1) "$it-$occurrence" else it },
+            sourceId = sourceId,
+            name = name,
+            tvgId = tvgId,
+            logo = logo,
+            groupTitle = group,
+            streamUrl = url,
+            position = index,
+            number = number,
+            catchupDays = catchupDays ?: 0,
+        )
     }
 }

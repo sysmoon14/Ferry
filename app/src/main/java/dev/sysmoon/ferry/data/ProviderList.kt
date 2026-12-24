@@ -78,6 +78,10 @@ class ProviderList(private val db: FerryDatabase, private val dir: File) {
         return if (channel.id in groups) groups[channel.id] else channel.groupTitle
     }
 
+    /** Where the source lists each stream: its place in the playlist and its own category. */
+    suspend fun order(sourceId: Long): Map<String, IndexedValue<String?>> =
+        entries(sourceId).entries.withIndex().associate { (i, e) -> e.id to IndexedValue(i, e.group) }
+
     companion object {
         /** Categories in order of first appearance, with how many entries each has. */
         fun categoriesOf(entries: List<Entry>): List<Pair<String?, Int>> {

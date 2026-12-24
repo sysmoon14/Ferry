@@ -123,17 +123,20 @@ class GuideWorkTest {
     @Test
     fun onlySourcesWhoseTimeHasComeAndThatCanLoadAreDue() {
         val now = 100 * 3_600_000L
-        fun source(id: Long, type: SourceType, url: String, hoursAgo: Long, user: String? = null) =
-            SourceEntity(id = id, name = "s$id", type = type, url = url, username = user, lastRefreshed = now - hoursAgo * 3_600_000L)
+        fun source(id: Long, type: SourceType, url: String, hoursAgo: Long, user: String? = null, retry: Long = 0) =
+            SourceEntity(id = id, name = "s$id", type = type, url = url, username = user, lastRefreshed = now - hoursAgo * 3_600_000L, guideRetryAt = retry)
         assertEquals(
-            setOf(1L, 5L),
+            "a guide that failed is tried again by itself, unless everything is due anyway",
+            GuideJobs(sources = setOf(1L, 5L), guides = setOf(6L)),
             GuideWork.due(
                 listOf(
                     source(1, SourceType.M3U, "http://example.com/list.m3u", 13),
                     source(2, SourceType.M3U, "http://example.com/other.m3u", 11),
                     source(3, SourceType.M3U, "", 99), // its link was left out of the backup it came from
                     source(4, SourceType.XTREAM, "http://example.com", 99),
-                    source(5, SourceType.XTREAM, "http://example.com", 99, user = "someone"),
+                    source(5, SourceType.XTREAM, "http://example.com", 99, user = "someone", retry = now - 1),
+                    source(6, SourceType.M3U, "http://example.com/a.m3u", 1, retry = now - 1),
+                    source(7, SourceType.M3U, "http://example.com/b.m3u", 1, retry = now + 1),
                 ), now,
             ),
         )

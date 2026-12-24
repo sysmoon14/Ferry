@@ -1,5 +1,7 @@
 package dev.sysmoon.ferry.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -176,31 +178,51 @@ object SkyMatcher {
         "ni" to "northern ireland", "lon" to "london",
     )
 
+    // Compiled once: canon() runs over every channel of a playlist, several times per refresh.
+    private val UK_PREFIX = Regex("""^uk\s*[:|]\s*""")
+    private val COMEDY_CENT = Regex("""comedycent(?!ral)""")
+    private val TNTS = Regex("""^tnts\b""")
+    private val FINAL_X = Regex("""\s+x$""")
+    private val SKY_SPORTS_PL = Regex("""\bsky sports\s+pl\b""")
+    private val SKY_SPORTS_PLUS = Regex("""\bsky sports\s*\+(?!\s*1)""")
+    private val CN_PLUS_1 = Regex("""\bcn\+1""")
+    private val BBC_REGION = Regex("""^bbc (one|two) ([a-z&]+)\s*hd$""")
+    private val JOINED_UHD = Regex("""([a-z0-9])uhd\b""")
+    private val JOINED_HD = Regex("""([a-eg-tv-z0-9])hd\b""")
+    private val PLUS_1 = Regex("""\s*\+\s*1\b""")
+    private val U_AND = Regex("""^u\s*&\s*""")
+    private val FIVE = Regex("""^5(\s+hd)?\s*$""")
+    private val FIVE_PLUS_1 = Regex("""^5\s*plus1\s*$""")
+    private val SKY_ONE = Regex("""\bsky one\b""")
+    private val NICK_JR = Regex("""\bnick jr\.?""")
+    private val PREMIER = Regex("""^premier(\d)$""")
+    private val NOT_WORD = Regex("""[^a-z0-9]+""")
+
     /** Canonical comparison key: lower case, "+1" as "plus1", quality tags and punctuation removed. */
     fun canon(raw: String): String {
         var s = raw.lowercase().replace("ᴴᴰ", " ")
         // Drop a country prefix like "UK: " or "UK | ".
-        s = s.replace(Regex("""^uk\s*[:|]\s*"""), "")
+        s = s.replace(UK_PREFIX, "")
         // "SkySp PL HD" → "sky sports premier league"
         EXPANSIONS.forEach { (a, b) -> s = s.replace(a, b) }
-        s = s.replace(Regex("""comedycent(?!ral)"""), "comedy central")
-            .replace(Regex("""^tnts\b"""), "tnt sports")
-            .replace(Regex("""\s+x$"""), " xtra")                 // "TRUE CRIME X"
-        s = s.replace(Regex("""\bsky sports\s+pl\b"""), "sky sports premier league")
-            .replace(Regex("""\bsky sports\s*\+(?!\s*1)"""), "sky sports plus")
-            .replace(Regex("""\bcn\+1"""), "cartoon network+1")
+        s = s.replace(COMEDY_CENT, "comedy central")
+            .replace(TNTS, "tnt sports")
+            .replace(FINAL_X, " xtra")                 // "TRUE CRIME X"
+            .replace(SKY_SPORTS_PL, "sky sports premier league")
+            .replace(SKY_SPORTS_PLUS, "sky sports plus")
+            .replace(CN_PLUS_1, "cartoon network+1")
         // "BBC One NW HD" → "bbc one north west"
-        Regex("""^bbc (one|two) ([a-z&]+)\s*hd$""").find(s.trim())?.let { m ->
+        BBC_REGION.find(s.trim())?.let { m ->
             BBC_REGIONS[m.groupValues[2]]?.let { s = "bbc ${m.groupValues[1]} $it" }
         }
-        s = s.replace(Regex("""([a-z0-9])uhd\b"""), "$1 uhd")      // "TNTUltimateUHD"
-            .replace(Regex("""([a-eg-tv-z0-9])hd\b"""), "$1 hd") // "SkyPremiereHD" → "skypremiere hd" (not FHD/UHD)
-            .replace(Regex("""\s*\+\s*1\b"""), " plus1")
-            .replace(Regex("""^u\s*&\s*"""), "")                 // "U&Dave" → "dave"
-            .replace(Regex("""^5(\s+hd)?\s*$"""), "channel 5")     // "5 HD" → "channel 5" (not "5USA")
-            .replace(Regex("""^5\s*plus1\s*$"""), "channel 5 plus1")
-            .replace(Regex("""\bsky one\b"""), "sky showcase")   // Sky's feed still says Sky One
-            .replace(Regex("""\bnick jr\.?"""), "nick jr")
+        s = s.replace(JOINED_UHD, "$1 uhd")            // "TNTUltimateUHD"
+            .replace(JOINED_HD, "$1 hd")               // "SkyPremiereHD" → "skypremiere hd" (not FHD/UHD)
+            .replace(PLUS_1, " plus1")
+            .replace(U_AND, "")                        // "U&Dave" → "dave"
+            .replace(FIVE, "channel 5")                // "5 HD" → "channel 5" (not "5USA")
+            .replace(FIVE_PLUS_1, "channel 5 plus1")
+            .replace(SKY_ONE, "sky showcase")          // Sky's feed still says Sky One
+            .replace(NICK_JR, "nick jr")
         return StreamQuality.matchKey(s).replace("+", "")
     }
 
@@ -242,7 +264,7 @@ object SkyMatcher {
                 if (key.endsWith("hd")) add(key.removeSuffix("hd"))
                 if (key.endsWith("tv") && key.length > 4) add(key.removeSuffix("tv"))          // "LFCTV" → "LFC"
                 SEASONAL[key]?.let { addAll(it) }
-                Regex("""^premier(\d)$""").find(key)?.let { m ->                               // Premier Sports
+                PREMIER.find(key)?.let { m ->                                                  // Premier Sports
                     add("premiersports${m.groupValues[1]}"); add("premiersports${m.groupValues[1]}ire")
                 }
             }
@@ -272,18 +294,38 @@ object SkyMatcher {
      * Backup streams for a Sky-placed regional channel (ITV 1 Granada on 103): the playlist's other
      * rows of the same family, after the channel's own streams. National rows ("ITV 1") come
      * first, then the other regions by name; each row's streams stay together, best first.
+     * Off the main thread: it compares hundreds of names while a channel is being tuned.
      */
-    fun regionalBackups(primary: ChannelEntity, candidates: List<ChannelEntity>, exclude: Set<String>): List<ChannelEntity> {
-        if (primary.skyNumber == null) return emptyList()
-        val family = regionalFamily(primary.name) ?: return emptyList()
+    suspend fun regionalBackups(primary: ChannelEntity, candidates: List<ChannelEntity>, exclude: Set<String>): List<ChannelEntity> = withContext(Dispatchers.Default) {
+        if (primary.skyNumber == null) return@withContext emptyList()
+        val family = regionalFamily(primary.name) ?: return@withContext emptyList()
         val rows = candidates
             .filter { it.id !in exclude && regionalFamily(it.name) == family }
             .groupBy { it.primaryId ?: it.id }
             .values
             .map { row -> row.sortedWith(compareBy<ChannelEntity> { it.primaryId != null }.thenByDescending { it.quality }.thenBy { it.position }) }
-        return rows
-            .sortedWith(compareBy<List<ChannelEntity>> { canon(it.first().name) != family }.thenBy { it.first().name.lowercase() })
+        rows.sortedWith(compareBy<List<ChannelEntity>> { canon(it.first().name) != family }.thenBy { it.first().name.lowercase() })
             .flatten()
+    }
+
+    /**
+     * Freshly read [channels] with their Sky numbers still on, so the layout stays put until the
+     * next matching. A place follows its channel's id, else its stream (the provider renamed it),
+     * to whichever stream now leads the row.
+     */
+    fun keepPlaces(channels: List<ChannelEntity>, places: List<SkyPlace>): List<ChannelEntity> {
+        if (places.isEmpty()) return channels
+        val byId = channels.associateBy { it.id }
+        val byStream by lazy { channels.associateBy { it.streamKey } }
+        val placed = HashMap<String, SkyPlace>()
+        for (place in places) {
+            val ch = byId[place.id] ?: byStream[streamKey(place.sourceId, place.streamUrl)] ?: continue
+            placed.putIfAbsent(ch.primaryId ?: ch.id, place)
+        }
+        return channels.map { ch ->
+            val place = placed[ch.id].takeUnless { ch.hidden } ?: return@map ch
+            ch.copy(skyNumber = place.skyNumber, skySection = place.skySection)
+        }
     }
 
     /** A programme in the playlist's guide, for schedule comparison. */
@@ -303,7 +345,7 @@ object SkyMatcher {
         until: Long,
     ): List<Match> {
         val stop = setOf("live", "new", "the", "and", "with", "from")
-        fun words(t: String) = t.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 && it !in stop }.toSet()
+        fun words(t: String) = t.lowercase().split(NOT_WORD).filter { it.length >= 3 && it !in stop }.toSet()
         fun similar(a: String, b: String): Boolean {
             val wa = words(a); val wb = words(b)
             if (wa.isEmpty() || wb.isEmpty()) return false
