@@ -74,6 +74,7 @@ class GoalAlertsTest {
             on("Sky Sports Main Event", null), on("ITV1 HD", null), on("beIN Sports 1", "No information available"), on("DAZN 1", "DAZN 1"),
             on("Event 14: Liverpool vs Chelsea", null, group = "PPV"), on("LIVERPOOL FC 1080p", "Something"),
             on("NBC Sports", "Liverpool v The Pensioners"), on("BBC One", "Match of the Day Live", "FA Cup or Premier League action."),
+            on("TNT Sports 1", "Premier League Tonight"),
         )) assertTrue("${o.channel?.name}: ${o.now?.title}", quiet(o))
     }
 

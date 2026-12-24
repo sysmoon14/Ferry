@@ -38,12 +38,11 @@ enum class Competition(
     EFL_CUP("eng.league_cup", "EFL Cup", "EFL Cup", Area.ENGLAND, listOf("efl cup", "carabao cup"), vague = listOf("league cup"), not = "scottish|premier sports cup|japanese|levain"),
     WOMENS_SUPER_LEAGUE("eng.w.1", "Women's Super League", "WSL", Area.ENGLAND, listOf("women s super league", "womens super league", "wsl", "barclays wsl"), women = true, not = "wsl 2|wsl2"),
 
-    SCOTTISH_PREM("sco.1", "Scottish Premiership", "SPFL", Area.SCOTLAND_IRELAND, listOf("scottish premiership", "scottish premier", "william hill premiership", "cinch premiership"),
+    SCOTTISH_PREM("sco.1", "Scottish Premiership", "SPFL", Area.SCOTLAND, listOf("scottish premiership", "scottish premier", "william hill premiership", "cinch premiership"),
         vague = listOf("spfl", "premiership"), not = "rugby|gallagher|northern ireland|irish|south africa"),
-    SCOTTISH_CHAMPIONSHIP("sco.2", "Scottish Championship", "SCh", Area.SCOTLAND_IRELAND, listOf("scottish championship", "william hill championship"), vague = listOf("championship", "spfl")),
-    SCOTTISH_CUP("sco.tennents", "Scottish Cup", "SCup", Area.SCOTLAND_IRELAND, listOf("scottish cup", "scottish fa cup", "scottish gas scottish cup"), not = "women|youth"),
-    SCOTTISH_LEAGUE_CUP("sco.cis", "Scottish League Cup", "SLC", Area.SCOTLAND_IRELAND, listOf("scottish league cup", "premier sports cup", "viaplay cup"), vague = listOf("league cup")),
-    LEAGUE_OF_IRELAND("irl.1", "League of Ireland", "LOI", Area.SCOTLAND_IRELAND, listOf("league of ireland", "sse airtricity", "loi premier"), not = "first division|women"),
+    SCOTTISH_CHAMPIONSHIP("sco.2", "Scottish Championship", "SCh", Area.SCOTLAND, listOf("scottish championship", "william hill championship"), vague = listOf("championship", "spfl")),
+    SCOTTISH_CUP("sco.tennents", "Scottish Cup", "SCup", Area.SCOTLAND, listOf("scottish cup", "scottish fa cup", "scottish gas scottish cup"), not = "women|youth"),
+    SCOTTISH_LEAGUE_CUP("sco.cis", "Scottish League Cup", "SLC", Area.SCOTLAND, listOf("scottish league cup", "premier sports cup", "viaplay cup"), vague = listOf("league cup")),
 
     CHAMPIONS_LEAGUE("uefa.champions", "Champions League", "UCL", Area.EUROPE, listOf(
         "champions league", "uefa champions", "ucl", "liga de campeones", "ligue des champions",
@@ -84,7 +83,7 @@ enum class Competition(
     ;
 
     enum class Area(val label: String) {
-        ENGLAND("England"), SCOTLAND_IRELAND("Scotland and Ireland"), EUROPE("European cups"),
+        ENGLAND("England"), SCOTLAND("Scotland"), EUROPE("European cups"),
         LEAGUES("Leagues abroad"), CUPS("Cups abroad"), INTERNATIONAL("International"),
     }
 

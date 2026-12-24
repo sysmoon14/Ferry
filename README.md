@@ -157,9 +157,9 @@ by hand; manual picks stick across refreshes.
 ### Football
 
 **⚽ Sports** (main menu) shows fixtures from ESPN's public data for the competitions you pick in
-Settings or on the web page (Premier League and Champions League by default). There are 38 to choose
+Settings or on the web page (Premier League and Champions League by default). There are 37 to choose
 from, listed by where they are: England down to the National League, the cups and the Women's Super
-League; Scotland and Ireland; the European cups; the big leagues and cups abroad; and internationals,
+League; Scotland; the European cups; the big leagues and cups abroad; and internationals,
 with qualifiers and friendlies. Each one you add is one more thing to fetch, so pick the ones you
 follow. Tabs: **★ My teams** (pick clubs under **Clubs**), **Today** (live and
 today's games), one per competition. The last scores show at once and each competition then catches up

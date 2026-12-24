@@ -75,6 +75,28 @@ object TeamNames {
         "hibernian" to listOf("hibs"),
         "st mirren" to listOf("saint mirren"),
         "milton keynes dons" to listOf("mk dons"),
+        "fleetwood town" to listOf("fleetwood"),
+        "salford city" to listOf("salford"),
+        "southend united" to listOf("southend"),
+        "kidderminster harriers" to listOf("kidderminster"),
+        "inverness caledonian thistle" to listOf("inverness", "caley thistle", "inverness ct"),
+        "queen s park" to listOf("queens park"),
+        "kobenhavn" to listOf("copenhagen", "fc copenhagen", "fc kobenhavn", "kopenhagen", "copenhague"),
+        "rb salzburg" to listOf("salzburg", "red bull salzburg", "fc salzburg"),
+        "lask linz" to listOf("lask"),
+        "viktoria plzen" to listOf("plzen", "viktoria pilsen", "pilsen"),
+        "hapoel be er" to listOf("hapoel beer sheva", "hapoel be er sheva"),
+        "celta vigo" to listOf("celta", "celta de vigo"),
+        "deportivo" to listOf("deportivo la coruna", "deportivo de la coruna", "la coruna"),
+        "vitoria de guimaraes" to listOf("vitoria guimaraes", "vitoria sc", "guimaraes"),
+        "royal charleroi" to listOf("charleroi", "sporting charleroi"),
+        "sint truidense" to listOf("sint truiden", "stvv"),
+        "standard liege" to listOf("standard luik", "standard de liege"),
+        "ol lyonnes" to listOf("lyon", "olympique lyonnais"),
+        "d c united" to listOf("dc united"),
+        "red bull new york" to listOf("new york red bulls", "ny red bulls"),
+        "atletico mg" to listOf("atletico mineiro"),
+        "athletico pr" to listOf("athletico paranaense", "atletico paranaense"),
     )
 
     /** What countries are called where the foreign guides come from, and by other scores services. */
@@ -118,6 +140,10 @@ object TeamNames {
         "israel" to listOf("israele", "izrael"),
         "brazil" to listOf("brasil", "brasilien", "bresil", "brasile"),
         "argentina" to listOf("argentinien", "argentine"),
+        "congo dr" to listOf("dr congo", "democratic republic of congo"),
+        "cape verde" to listOf("cabo verde", "kap verde", "cap vert"),
+        "ivory coast" to listOf("cote d ivoire", "elfenbeinkuste", "costa de marfil"),
+        "south korea" to listOf("korea republic", "sudkorea", "corea del sur"),
         "united states" to listOf("usa", "estados unidos", "etats unis", "stati uniti", "usmnt"),
     )
 
@@ -141,6 +167,12 @@ object TeamNames {
         "ierland" to listOf("noord ierland"),
         "macedonia" to listOf("macedonia greece"),
         "georgia" to listOf("georgia bulldogs", "georgia tech"),
+        "queens park" to listOf("queens park rangers"),
+        "salford" to listOf("salford red devils"),
+        "atletico" to listOf("atletico mineiro", "atletico paranaense", "atletico goianiense", "atletico nacional", "atletico tucuman", "atletico mg"),
+        "brugge" to listOf("cercle brugge"),
+        "guinea" to listOf("guinea bissau", "equatorial guinea"),
+        "congo" to listOf("dr congo", "congo dr"),
     )
     private val DROP = setOf("fc", "afc", "cf", "sc", "the")
     /** Too generic to stand alone (would match unrelated programmes). */
@@ -148,6 +180,11 @@ object TeamNames {
         "city", "united", "real", "inter", "paris", "om", "milan", "forest", "palace", "sporting", "athletic", "union", "racing",
         "nice", "lens", "brest", "como", "derby", "hearts", "reading", "lincoln", "burton", "bolton", "oxford", "cambridge", "barrow", "preston",
         "crawley", "newport", "island", "hellas", "hull", "bilbao", "santos", "nacional", "america", "orlando", "vitoria", "red star",
+        "york", "boston", "sparta", "standard", "celta", "deportivo", "fortuna", "vienna", "sabah", "salzburg", "inverness",
+        // Cities with a dozen teams in other sports.
+        "atlanta", "austin", "charlotte", "chicago", "cincinnati", "colorado", "columbus", "dallas", "houston", "kansas city", "miami",
+        "minnesota", "nashville", "new england", "philadelphia", "portland", "salt lake", "san diego", "san jose", "seattle", "st louis",
+        "toronto", "vancouver",
     )
     /** Three letters are usually too few to go by. These are clubs, and nothing else a guide would say. */
     private val INITIALS = setOf("psg", "bvb", "psv", "qpr", "hsv", "wba", "aek", "usa")

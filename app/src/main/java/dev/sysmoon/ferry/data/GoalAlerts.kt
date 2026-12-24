@@ -75,10 +75,11 @@ internal fun mayBeWatching(f: Fixture, on: NowPlaying): Boolean {
     if (sides.named(title) { true } != TeamNames.Sides.NONE) return true
     val during = p.start <= f.kickoff + 15 * 60_000L && p.stop > f.kickoff
     if (during && sides.named(text) { c.isNamed(text) } != TeamNames.Sides.NONE) return true
-    if (TeamNames.isMagazineShow(title) || names.any { " news " in it || TeamNames.otherSportNorm(it, c) }) return false
+    if (names.any { " news " in it || TeamNames.otherSportNorm(it, c) }) return false
     // Two other teams.
     if (TeamNames.hasVersus(text)) return false
     if (c.isNamed(text) || c.isHinted(title)) return true
+    if (TeamNames.isMagazineShow(title)) return false
     return sports && (VAGUE.containsMatchIn(title) || NOTHING_KNOWN.containsMatchIn(title) || title in names)
 }
 
