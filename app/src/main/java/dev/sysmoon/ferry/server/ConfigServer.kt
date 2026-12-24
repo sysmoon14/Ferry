@@ -11,8 +11,10 @@ import dev.sysmoon.ferry.server.routes.guideRoutes
 import dev.sysmoon.ferry.server.routes.mqttRoutes
 import dev.sysmoon.ferry.server.routes.playbackRoutes
 import dev.sysmoon.ferry.server.routes.providerRoutes
+import dev.sysmoon.ferry.server.routes.reminderRoutes
 import dev.sysmoon.ferry.server.routes.sourceRoutes
 import dev.sysmoon.ferry.server.routes.syncRoutes
+import dev.sysmoon.ferry.server.routes.updateRoutes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.auth.HttpAuthHeader
@@ -39,8 +41,6 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * LAN config server. Pair once with the PIN shown on the TV; every other call needs
@@ -51,9 +51,7 @@ class ConfigServer(private val g: AppGraph) {
     private var engine: EmbeddedServer<*, *>? = null
     private val api = ApiContext(g)
 
-    // Brute-force guard for the 6-digit PIN.
-    private val failedPins = AtomicInteger(0)
-    private val lockedUntil = AtomicLong(0)
+    private val pins = PinGuard()
 
     fun start(port: Int) {
         engine = embeddedServer(CIO, port = port, host = "0.0.0.0") { module() }.start(wait = false)
@@ -97,23 +95,15 @@ class ConfigServer(private val g: AppGraph) {
             get("/inter.ttf") { call.respondResource(R.font.inter, ContentType("font", "ttf")) }
 
             post("/api/pair") {
-                val now = System.currentTimeMillis()
-                if (now < lockedUntil.get()) {
-                    call.respond(HttpStatusCode.TooManyRequests, ErrorDto("Too many attempts — wait a minute"))
-                    return@post
-                }
                 val req = call.receive<PairRequest>()
-                if (req.pin.filter(Char::isDigit) == g.settings.pin()) {
-                    failedPins.set(0)
-                    val token = g.settings.newToken()
-                    g.settings.addToken(token, req.label ?: deviceLabel(call.request.headers["User-Agent"]))
-                    call.respond(PairResponse(token))
-                } else {
-                    if (failedPins.incrementAndGet() >= 5) {
-                        lockedUntil.set(now + 60_000)
-                        failedPins.set(0)
+                when (pins.check(req.pin) { g.settings.pin() }) {
+                    PinGuard.Answer.LOCKED -> call.respond(HttpStatusCode.TooManyRequests, ErrorDto("Too many attempts — wait a minute"))
+                    PinGuard.Answer.WRONG -> call.respond(HttpStatusCode.Unauthorized, ErrorDto("Wrong PIN"))
+                    PinGuard.Answer.RIGHT -> {
+                        val token = g.settings.newToken()
+                        g.settings.addToken(token, req.label ?: deviceLabel(call.request.headers["User-Agent"]))
+                        call.respond(PairResponse(token))
                     }
-                    call.respond(HttpStatusCode.Unauthorized, ErrorDto("Wrong PIN"))
                 }
             }
 
@@ -129,6 +119,8 @@ class ConfigServer(private val g: AppGraph) {
                     syncRoutes(api)
                     mqttRoutes(api)
                     debugRoutes(api)
+                    reminderRoutes(api)
+                    updateRoutes(api)
                 }
             }
         }

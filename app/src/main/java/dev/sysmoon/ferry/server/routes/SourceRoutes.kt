@@ -1,6 +1,7 @@
 package dev.sysmoon.ferry.server.routes
 
 import androidx.room.withTransaction
+import dev.sysmoon.ferry.GuideJobs
 import dev.sysmoon.ferry.Logs
 import dev.sysmoon.ferry.data.BbcIplayer
 import dev.sysmoon.ferry.data.CatchupProbe
@@ -8,6 +9,7 @@ import dev.sysmoon.ferry.data.SkyLineup
 import dev.sysmoon.ferry.data.SourceEntity
 import dev.sysmoon.ferry.data.epgKey
 import dev.sysmoon.ferry.mqtt.MqttBridge
+import dev.sysmoon.ferry.needsLogin
 import dev.sysmoon.ferry.player.PlayTarget
 import dev.sysmoon.ferry.server.*
 import io.ktor.http.ContentType
@@ -39,7 +41,7 @@ import kotlinx.serialization.json.buildJsonObject
 /** Playlists (M3U, Xtream, BBC iPlayer). */
 internal fun Route.sourceRoutes(api: ApiContext) {
     with(api) {
-        get("/sources") { call.respond(g.db.sources().all().map { it.toDto() }) }
+        get("/sources") { call.respond(g.db.sources().all().map { it.toDto(g.guideWork) }) }
         post("/sources") {
             val input = call.receive<SourceInput>().validated()
             val id = g.repository.addSource(
@@ -48,21 +50,21 @@ internal fun Route.sourceRoutes(api: ApiContext) {
                     password = input.password, epgUrl = input.epgUrl, refreshHours = input.refreshHours,
                 )
             )
-            g.scope.launch { g.repository.refresh(id) }
-            call.respond(HttpStatusCode.Created, g.db.sources().get(id)!!.toDto())
+            g.guideWork.start(GuideJobs(sources = setOf(id)))
+            call.respond(HttpStatusCode.Created, g.db.sources().get(id)!!.toDto(g.guideWork))
         }
         put("/sources/{id}") {
             val id = call.longParam("id")
             val existing = g.db.sources().get(id) ?: return@put call.respond(HttpStatusCode.NotFound, ErrorDto("No such source"))
             val input = call.receive<SourceInput>().validated()
-            g.db.sources().update(
-                existing.copy(
-                    name = input.name, type = input.type, url = input.url, username = input.username,
-                    password = input.password ?: existing.password, epgUrl = input.epgUrl,
-                    refreshHours = input.refreshHours,
-                )
+            val edited = existing.copy(
+                name = input.name, type = input.type, url = input.url, username = input.username,
+                password = input.password ?: existing.password, epgUrl = input.epgUrl,
+                refreshHours = input.refreshHours,
             )
-            g.scope.launch { g.repository.refresh(id) }
+            g.db.sources().update(edited)
+            // A new name or refresh time changes nothing about what the provider sends.
+            if (Backup.loadsDifferently(existing, edited)) g.guideWork.start(GuideJobs(sources = setOf(id)))
             call.respond(OkDto())
         }
         delete("/sources/{id}") {
@@ -71,7 +73,8 @@ internal fun Route.sourceRoutes(api: ApiContext) {
         }
         post("/sources/{id}/refresh") {
             val id = call.longParam("id")
-            g.scope.launch { g.repository.refresh(id) }
+            require(g.db.sources().get(id)?.needsLogin != true) { "Press Edit and enter its link or login first" }
+            g.guideWork.start(GuideJobs(sources = setOf(id)))
             call.respond(HttpStatusCode.Accepted, OkDto())
         }
 

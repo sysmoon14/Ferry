@@ -39,7 +39,7 @@ import kotlinx.serialization.json.buildJsonObject
 /** Home Assistant MQTT settings. */
 internal fun Route.mqttRoutes(api: ApiContext) {
     with(api) {
-        get("/mqtt") { call.respond(g.settings.mqtt().toDto()) }
+        get("/mqtt") { call.respond(g.settings.mqtt().toDto(g.mqtt.status.value)) }
         put("/mqtt") {
             val input = call.receive<MqttInput>()
             val current = g.settings.mqtt()
