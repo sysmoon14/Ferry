@@ -122,7 +122,8 @@ private const val LOAD_MARGIN = 30                    // rows either side of the
 private const val READABLE_MS = 13 * 60_000L
 /** Short neighbours are joined until they last this long. */
 private const val JOINED_MS = 30 * 60_000L
-private val CHANNEL_COL: Dp = 176.dp
+/** Number, logo and star, and no more: what's left is the programmes'. A channel without a logo fades its name out here, and says it in full above. */
+private fun channelCol(comfortable: Boolean): Dp = if (comfortable) 156.dp else 140.dp
 private val ROW_COMPACT: Dp = 34.dp
 private val ROW_COMFORTABLE: Dp = 44.dp
 private val CELL_GAP = 3.dp
@@ -478,7 +479,7 @@ fun GuideGrid(
                 .semantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite },
         ) {
             DetailPanel(grid, { rows }, now, reminded, miniShowing, detailAlpha)
-            TimeRuler(grid, now, slide)
+            TimeRuler(grid, now, comfortable, slide)
             val measurer = rememberTextMeasurer(0)
             val style = if (comfortable) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall
             val labels = remember(measurer, style) { Labels(measurer, style) }
@@ -600,13 +601,13 @@ private val PILL_WIDTH: Dp = 64.dp
  * drawn over the grid: the pill's tick and the tinted part of each live cell line up instead.
  */
 @Composable
-private fun TimeRuler(grid: GridState, now: Long, slide: () -> Float) {
+private fun TimeRuler(grid: GridState, now: Long, comfortable: Boolean, slide: () -> Float) {
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val dayFormat = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
     val measurer = rememberTextMeasurer(24)
     val style = MaterialTheme.typography.labelMedium
     Row(Modifier.fillMaxWidth().height(26.dp)) {
-        Box(Modifier.width(CHANNEL_COL).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.width(channelCol(comfortable)).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
             val label = if (floorDay(grid.windowStart) == floorDay(now)) "Today" else dayFormat.format(Date(grid.windowStart))
             Text(label.uppercase(), color = FerryColors.Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 2.dp))
         }
@@ -661,7 +662,7 @@ private fun GridRow(
     val hasLogo = channel.logo != null && !logoFailed
     Row(Modifier.fillMaxWidth().height(rowHeight).padding(vertical = 2.dp)) {
         Box(
-            Modifier.width(CHANNEL_COL).fillMaxHeight().drawWithCache {
+            Modifier.width(channelCol(comfortable)).fillMaxHeight().drawWithCache {
                 val number = numbers.of("${channel.shownNumber}")
                 val name = if (hasLogo) null else channel.displayName
                 val plain = name?.let { labels.of(it, 1) }
