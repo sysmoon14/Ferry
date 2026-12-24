@@ -77,14 +77,53 @@ internal fun mayBeWatching(f: Fixture, on: NowPlaying): Boolean {
     // Its opponents may go by a name that isn't known here.
     if (sides.named(title) { true } != TeamNames.Sides.NONE) return true
     val during = p.start <= f.kickoff + 15 * 60_000L && p.stop > f.kickoff
-    if (during && sides.named(text) { c.isNamed(text) } != TeamNames.Sides.NONE) return true
+    val either = sides.named(text) { c.isNamed(text) }
+    if (during && either != TeamNames.Sides.NONE) return true
     if (names.any { " news " in it || TeamNames.otherSportNorm(it, c) }) return false
+    // Its times can be out, or it can run late.
+    if (either == TeamNames.Sides.BOTH || sports && either != TeamNames.Sides.NONE) return true
     // Two other teams.
     if (TeamNames.hasVersus(text)) return false
     if (c.isNamed(text) || c.isHinted(title)) return true
     // A sports channel, and nothing says it's something else.
     if (sports) return true
     return freeToAir && !TeamNames.isMagazineShow(title) && (VAGUE.containsMatchIn(title) || NOTHING_KNOWN.containsMatchIn(title) || title in names)
+}
+
+/**
+ * What has been on lately, a channel at a time. A match can run on after its slot (extra time, a
+ * late start), when the guide has moved on to the news: while the channel stays the same, whatever
+ * it was showing may still be on.
+ */
+internal class WatchedLately {
+    private class Shown(val on: NowPlaying, var until: Long = Long.MAX_VALUE)
+    private class Stay(val from: Long, var to: Long = Long.MAX_VALUE) { val shown = ArrayList<Shown>() }
+    private val stays = ArrayDeque<Stay>()
+
+    @Synchronized fun put(on: NowPlaying, now: Long) {
+        val last = stays.lastOrNull()
+        last?.shown?.lastOrNull()?.until = now
+        val stay = if (last != null && last.shown.last().on.channel?.id == on.channel?.id) last else {
+            last?.to = now
+            Stay(now).also { stays += it }
+        }
+        stay.shown += Shown(on)
+        stays.removeAll { now - it.to > LATELY_MS }
+        stay.shown.removeAll { now - it.until > LONGEST_MS }
+    }
+
+    /** On now, or until a few minutes ago: whoever goes back to it hasn't seen what has happened since. */
+    @Synchronized fun any(kickoff: Long, now: Long, watching: (NowPlaying) -> Boolean): Boolean = stays.any { stay ->
+        // Passing it on the way through the channels isn't watching.
+        (stay === stays.last() || now - stay.to in 0..LATELY_MS && stay.to - stay.from >= WATCHED_MS) &&
+            stay.shown.any { it.until > kickoff && watching(it.on) }
+    }
+
+    private companion object {
+        const val LATELY_MS = 5 * 60_000L
+        const val WATCHED_MS = 20_000L
+        const val LONGEST_MS = 4 * 3_600_000L
+    }
 }
 
 /**
@@ -106,21 +145,14 @@ class GoalAlerts(
     val waiting: StateFlow<List<Goal>> = _waiting.asStateFlow()
     fun shown(goal: Goal) = _waiting.update { list -> list.filterNot { it === goal } }
 
-    /** What has been on, and when: the last few minutes' worth. */
-    private class Spell(val on: NowPlaying, val from: Long, var to: Long = Long.MAX_VALUE)
-    private val spells = ArrayDeque<Spell>()
+    private val watched = WatchedLately()
 
     private data class Wanted(val on: Boolean, val teams: Set<String>, val competitions: Set<String>)
 
     init {
         scope.launch {
             player.state.distinctUntilChangedBy { listOf(it.channel?.id, it.stream?.id, it.now?.start, it.now?.title) }.collect { on ->
-                val now = System.currentTimeMillis()
-                synchronized(spells) {
-                    spells.lastOrNull()?.to = now
-                    spells.removeAll { now - it.to > LATELY_MS }
-                    spells += Spell(on, now)
-                }
+                watched.put(on, System.currentTimeMillis())
                 // Over to the match with the note still up: it goes before it's read.
                 _waiting.update { list -> list.filterNot { isWatching(it.fixture, on) } }
             }
@@ -177,8 +209,9 @@ class GoalAlerts(
     }
 
     private fun tell(goal: Goal) {
-        if (watchedLately(goal.fixture)) {
-            Logs.i("Football", "Not said, as it may be what's on: ${goal.fixture.title}")
+        val f = goal.fixture
+        if (isWatching(f, player.state.value) || watched.any(f.kickoff, System.currentTimeMillis()) { isWatching(f, it) }) {
+            Logs.i("Football", "Not said, as it may be what's on: ${f.title}")
             return
         }
         Logs.i("Football", "${if (goal.ruledOut) "Ruled out" else "Goal"}: ${goal.score}")
@@ -188,22 +221,12 @@ class GoalAlerts(
         scope.launch { delay(WAIT_MS); shown(goal) }
     }
 
-    /** It's on, or was until a few minutes ago: whoever goes back to it hasn't seen what has happened since. */
-    private fun watchedLately(f: Fixture): Boolean {
-        if (isWatching(f, player.state.value)) return true
-        val now = System.currentTimeMillis()
-        // Passing it on the way through the channels isn't watching.
-        return synchronized(spells) { spells.toList() }.any { now - it.to <= LATELY_MS && minOf(it.to, now) - it.from >= WATCHED_MS && isWatching(f, it.on) }
-    }
-
     private fun isWatching(f: Fixture, on: NowPlaying): Boolean =
         listOfNotNull(on.channel?.id, on.stream?.id).any { picks.isShowing(f, it) } || mayBeWatching(f, on)
 
     private companion object {
         const val START_MS = 15_000L
         const val NEAR_MS = 60_000L
-        const val LATELY_MS = 5 * 60_000L
-        const val WATCHED_MS = 20_000L
         const val WAIT_MS = 60_000L
         const val STALE_MS = 4 * 60_000L
         const val REST_MS = 3 * 3_600_000L

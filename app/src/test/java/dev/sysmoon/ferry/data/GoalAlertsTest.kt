@@ -74,7 +74,9 @@ class GoalAlertsTest {
             on("Sky Sports Main Event", null), on("ITV1 HD", null), on("beIN Sports 1", "No information available"), on("DAZN 1", "DAZN 1"),
             on("Event 14: Liverpool vs Chelsea", null, group = "PPV"), on("LIVERPOOL FC 1080p", "Something"),
             on("NBC Sports", "Liverpool v The Pensioners"), on("BBC One", "Match of the Day Live", "FA Cup or Premier League action."),
-            on("TNT Sports 1", "Premier League Tonight"), on("Polsat Sport 1", "Pi\u0142ka no\u017cna: Liga angielska"), on("Sky Sports Main Event", "Boxing Day Special"),
+            on("TNT Sports 1", "Premier League Tonight"),
+            // The guide has it starting an hour late.
+            on("TNT Sports 1", "Live Football", "Liverpool v Chelsea in the Premier League.", from = 60), on("BBC One", "Live Sport", "Liverpool v Chelsea.", from = 60), on("Polsat Sport 1", "Pi\u0142ka no\u017cna: Liga angielska"), on("Sky Sports Main Event", "Boxing Day Special"),
         )) assertTrue("${o.channel?.name}: ${o.now?.title}", quiet(o))
     }
 
@@ -86,5 +88,36 @@ class GoalAlertsTest {
             on("TNT Sports 4", "Live MotoGP"), on("ITV1", "The Chase"), on("Dave", "Would I Lie to You?"), on("BBC One", "BBC News at Six", "The headlines from Liverpool.", from = 180, minutes = 30),
         )) assertFalse("${o.channel?.name}: ${o.now?.title}", quiet(o))
         assertFalse(mayBeWatching(look("in", 0, 0), dev.sysmoon.ferry.player.NowPlaying()))
+    }
+
+    /** Minutes since kick-off, and what was put on then. The answer is whether a goal at [at] is kept quiet. */
+    private fun quietAt(at: Double, vararg shown: Pair<Double, dev.sysmoon.ferry.player.NowPlaying>): Boolean {
+        val f = look("in", 0, 0)
+        val lately = WatchedLately()
+        fun ms(m: Double) = f.kickoff + (m * 60_000).toLong()
+        for ((m, o) in shown) lately.put(o, ms(m))
+        return lately.any(f.kickoff, ms(at)) { mayBeWatching(f, it) }
+    }
+    private fun other() = on("Film4", "The Italian Job").let { it.copy(channel = it.channel!!.copy(id = "film")) }
+
+    @Test fun aMatchThatRunsOnIsStillOn() {
+        val match = on("BBC One", "Live: Liverpool v Chelsea"); val news = on("BBC One", "BBC News at Ten")
+        assertTrue(quietAt(115.0, 0.0 to match, 105.0 to news))
+        assertTrue(quietAt(140.0, 0.0 to match, 105.0 to news, 135.0 to on("BBC One", "Weather")))
+        // And for a few minutes after leaving it, even then.
+        assertTrue(quietAt(118.0, 0.0 to match, 105.0 to news, 115.0 to other()))
+        assertFalse(quietAt(121.0, 0.0 to match, 105.0 to news, 115.0 to other()))
+        // What was on before kick-off doesn't matter.
+        assertFalse(quietAt(20.0, -120.0 to on("BBC One", "Live Premier League Football"), -5.0 to news))
+    }
+
+    @Test fun leftJustNow() {
+        val match = on("Sky Sports Main Event", "Live: Liverpool v Chelsea")
+        assertTrue(quietAt(34.0, 0.0 to match, 30.0 to other()))
+        assertFalse(quietAt(36.0, 0.0 to match, 30.0 to other()))
+        // Only passed on the way through the channels.
+        assertFalse(quietAt(31.0, 0.0 to other(), 30.0 to match, 30.1 to other()))
+        assertTrue(quietAt(31.0, 0.0 to other(), 30.0 to match))
+        assertFalse(quietAt(31.0))
     }
 }
