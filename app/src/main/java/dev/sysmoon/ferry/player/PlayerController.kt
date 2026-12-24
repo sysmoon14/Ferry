@@ -663,7 +663,7 @@ class PlayerController(
         // id (menu, deep link) starts there.
         val start = if (channel.id == primary.id) 0 else list.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
         recovery.tuned(list.size, start)
-        usageJob?.cancel(); usageJob = null; usage = null
+        usage = null; askUsage = true
         playCurrentStream(primary, found.now, found.next, notice)
         settings.setLastChannelId(primary.id)
         // "Recently watched" is for channels watched, not every one passed on the way.
@@ -762,20 +762,10 @@ class PlayerController(
         settings.setStreamFailures(streamId, times, keepAfter = now - StreamChoice.FAILURE_WINDOW_MS)
     }
 
+    /** The provider's count for this channel's account, and whether to ask for it (again) at the next refusal. */
     private var usage: XtreamClient.Usage? = null
-    private var usageJob: Job? = null
-
-    /** The provider's count goes in the message, so it's plain whether something else is really using the account. Asked for once a channel. */
-    private fun lookAtAccount(stream: ChannelEntity) {
-        if (usageJob != null) return
-        usageJob = scope.launch {
-            val counted = accountUsage(stream.streamUrl) ?: return@launch
-            Logs.w(TAG, "The provider counts $counted connections in use")
-            val before = inUse()
-            usage = counted
-            _state.update { it.copy(notice = it.notice?.replace(before, inUse()), error = it.error?.replace(before, inUse())) }
-        }
-    }
+    private var askUsage = true
+    private var usageSource: Long? = null
 
     private fun inUse() = "TV account is in use" + (usage?.let { " ($it)" } ?: "")
 
@@ -789,12 +779,32 @@ class PlayerController(
         val channel = current.channel ?: return
         val from = streamIndex
         val failed = streams.getOrNull(from)
+        watchdog?.cancel() // it has its answer
+        val code = error?.let(::httpCode)
+        if (code in ACCOUNT_LIMIT && failed != null && (askUsage || failed.sourceId != usageSource)) {
+            // It may mean the account is full, or only that this stream isn't to be had: the provider's own count says which.
+            playJob?.cancel()
+            playJob = scope.launch {
+                _state.update { it.copy(state = PlaybackState.BUFFERING) }
+                usage = accountUsage(failed.streamUrl)
+                usageSource = failed.sourceId
+                askUsage = accountFull(code, usage) && usage != null
+                Logs.w(TAG, "HTTP $code; connections in use: ${usage ?: "the provider doesn't say"}")
+                decide(reason, error, code)
+            }
+        } else decide(reason, error, code)
+    }
+
+    private fun decide(reason: String, error: PlaybackException?, code: Int?) {
+        val current = _state.value
+        val channel = current.channel ?: return
+        val from = streamIndex
+        val failed = streams.getOrNull(from)
         // The account being in use says nothing about the stream.
-        val busy = error != null && httpCode(error) in ACCOUNT_BUSY
+        val busy = accountFull(code, usage)
         val action = if (busy) recovery.onBusy(streams.indices.filterTo(mutableSetOf()) { streams[it].sourceId == failed?.sourceId })
             else recovery.onFailure(hadStarted = streamStarted)
-        if (busy) failed?.let(::lookAtAccount)
-        else if (failed != null && streams.size > 1) scope.launch { noteFailure(failed.id) }
+        if (!busy && failed != null && streams.size > 1) scope.launch { noteFailure(failed.id) }
         Logs.w(TAG, "Stream ${from + 1}/${streams.size} of ${channel.name} $reason (started=$streamStarted): $action")
         if (action is Recovery.Action.Switch) _events.tryEmit(PlayerEvent.Failover(reason, from + 1, action.index + 1, streams.size, channel.name))
         when (action) {
@@ -1130,7 +1140,16 @@ class PlayerController(
         private const val STALL_TIMEOUT_MS = 12_000L
         /** A provider takes a few seconds to notice that the last channel has been let go. */
         private const val BUSY_WAIT_MS = 2_500L
-        private val ACCOUNT_BUSY = setOf(407, 429, 458)
+        /** What providers answer when an account is full, and one of them for a channel it won't serve. */
+        private val ACCOUNT_LIMIT = setOf(407, 429, 458)
+
+        /** Whether a stream was turned down (with [code]) because the account has all the streams it may have. */
+        internal fun accountFull(code: Int?, usage: XtreamClient.Usage?): Boolean = when {
+            code !in ACCOUNT_LIMIT -> false
+            usage == null || usage.allowed <= 0 -> code != 407
+            else -> usage.inUse >= usage.allowed
+        }
+
         /** Buffering this long after the stream was playing counts as a failure. */
         private const val MID_STALL_TIMEOUT_MS = 15_000L
         /** Playing this long counts as steady: the next failure gets a fresh round of backups. */
@@ -1145,7 +1164,8 @@ class PlayerController(
                 null -> error.errorCodeName
                 401, 403 -> "provider refused the stream (HTTP $code) — check the account is active"
                 404 -> if (catchup) "provider has no recording of this programme (HTTP 404)" else "stream not found (HTTP 404)"
-                in ACCOUNT_BUSY -> "your TV account is in use, probably on another TV (HTTP $code)"
+                407 -> "provider turned the stream down (HTTP 407)"
+                429, 458 -> "your TV account is in use, probably on another TV (HTTP $code)"
                 in 500..599 -> "provider server error (HTTP $code)"
                 else -> "HTTP $code from provider"
             }

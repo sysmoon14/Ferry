@@ -70,4 +70,17 @@ class RulesTest {
         assertNull(PlayerController.httpCode(java.io.IOException("Unable to connect (110)")))
         assertNull(PlayerController.httpCode(java.net.ProtocolException("unexpected end of stream")))
     }
+
+    @Test fun aRefusalIsOnlyAboutTheAccountWhenTheAccountIsFull() {
+        fun full(code: Int?, inUse: Int? = null, allowed: Int = 0) =
+            PlayerController.accountFull(code, inUse?.let { dev.sysmoon.ferry.data.XtreamClient.Usage(it, allowed) })
+        for (code in listOf(407, 429, 458)) {
+            assertEquals("$code, 2 of 2", true, full(code, 2, 2))
+            assertEquals("$code, 1 of 2: it's the stream", false, full(code, 1, 2))
+        }
+        // The provider doesn't say: two of them can only mean one thing.
+        assertEquals(listOf(false, true, true), listOf(407, 429, 458).map { full(it) })
+        assertEquals(listOf(false, true, true), listOf(407, 429, 458).map { full(it, 3, 0) })
+        assertEquals(listOf(false, false, false), listOf(404, 403, null).map { full(it, 2, 2) })
+    }
 }
