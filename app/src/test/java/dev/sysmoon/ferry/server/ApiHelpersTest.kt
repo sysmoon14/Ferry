@@ -106,6 +106,26 @@ class ApiHelpersTest {
         assertEquals("A film", on[2].title)
     }
 
+    // ---- What's on later, for setting reminders
+
+    @Test
+    fun laterStartsWithWhatIsOnAndListsEachSlotOnce() {
+        fun show(start: Long, stop: Long, title: String) = ProgrammeEntity("one.uk", start * 60_000, stop * 60_000, title, null, 1)
+        val now = 100 * 60_000L
+        val listings = listOf(
+            show(60, 100, "Ended this second"), show(0, 300, "To be announced"), show(90, 120, "Quiz"),
+            // A second guide with the same programme a minute out, and one that starts half-way through it.
+            show(120, 150, "Drama"), show(121, 150, "Drama"), show(130, 150, "Drama, part two"),
+            show(180, 200, "After a gap"), show(200, 230, "News"),
+        )
+        val all = later(listings, setOf(180 * 60_000L), now, 12)
+        assertEquals(listOf("Quiz", "Drama", "After a gap", "News"), all.map { it.title })
+        assertEquals(listOf(false, false, true, false), all.map { it.reminder })
+        assertEquals(listOf("Quiz", "Drama"), later(listings, emptySet(), now, 2).map { it.title })
+        // Nothing on just now, but something later.
+        assertEquals(listOf("News"), later(listOf(show(200, 230, "News")), emptySet(), now, 12).map { it.title })
+    }
+
     // ---- Paired devices
 
     @Test

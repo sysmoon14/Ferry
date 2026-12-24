@@ -317,10 +317,10 @@ data:
 ferry://tvg/<tvg-id>     best choice: survives playlist re-imports
 ferry://number/<n>
 ferry://name/<url-encoded name>
-ferry://channel/<channel-id>
+ferry://channel/<channel-id>   add ?tvg=<tvg-id> to still find it after the playlist renames it
 ferry://stream/<channel-id>    that stream only, as the provider lists play it (no fallback)
 ferry://last
-ferry://guide
+ferry://guide                  the TV guide, near the channel last watched
 ferry://football               the Sports screen
 ferry://football/<event-id>    one match's streams (id from the next match sensor or /api/football/fixtures)
 ```
@@ -376,6 +376,10 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET | `/groups`, `/favourites` | |
 | GET | `/favourites/now` | what each favourite is showing: `id`, `title`, `start`, `stop` (epoch ms), and `next`, `nextStop`; channels without a guide are left out |
 | GET | `/popular/now` | what most people are likely to be watching: a `channel` and its `now` (as above) for each big match being played (with `match` and `competition`), then the UK's most watched channels in order. It goes by which channels the country watches most, not by live viewing figures |
+| GET | `/channels/{id}/later` | what is on that channel now and what follows (up to 12): `title`, `start`, `stop` (epoch ms), `reminder` |
+| GET | `/reminders` | the reminders that are set: `channelId`, `channel`, `title`, `start`, `stop`, `fixtureId` (for a match) |
+| POST | `/reminders` | `{channelId, start, on?}` sets the reminder for the programme starting then, or removes it (`on: false`) |
+| POST | `/reminders/take` | the reminders that have come due and nobody has been shown yet; Ferry then leaves showing them to the caller |
 | POST | `/groups/hidden` | `{group, hidden}` |
 | POST | `/favourites/order` | `{ids: [...]}` |
 | POST | `/play` | `{channelId? tvgId? number? name?}` |

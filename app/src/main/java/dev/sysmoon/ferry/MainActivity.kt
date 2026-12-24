@@ -31,7 +31,9 @@ import androidx.lifecycle.lifecycleScope
 import dev.sysmoon.ferry.ui.ALL
 import dev.sysmoon.ferry.ui.Section
 import dev.sysmoon.ferry.ui.FerryTheme
+import dev.sysmoon.ferry.ui.GuideReturn
 import dev.sysmoon.ferry.ui.GuideScreen
+import dev.sysmoon.ferry.ui.PROVIDER
 import dev.sysmoon.ferry.ui.VideoLayer
 import dev.sysmoon.ferry.ui.FootballScreen
 import dev.sysmoon.ferry.ui.FootballState
@@ -45,6 +47,7 @@ import androidx.compose.ui.input.key.type
 import dev.sysmoon.ferry.ui.PlayerScreen
 import dev.sysmoon.ferry.ui.SettingsScreen
 import dev.sysmoon.ferry.player.PlayTarget
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
@@ -83,7 +86,7 @@ class MainActivity : ComponentActivity() {
     // Bumped whenever the guide comes back into view, so it re-takes focus (on the playing
     // channel after the player, on the group list after search/settings).
     private var returnSignal by mutableIntStateOf(0)
-    private var returnToRail by mutableStateOf(false)
+    private var returnTo by mutableStateOf(GuideReturn.PLAYING)
 
     private val football = FootballState()
 
@@ -144,7 +147,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun guideReturned(rail: Boolean) {
-        returnToRail = rail || graph.player.state.value.channel == null
+        returnTo = if (rail || graph.player.state.value.channel == null) GuideReturn.MENU else GuideReturn.PLAYING
+        returnSignal++
+    }
+
+    /** False until the section and group from last time have been read. */
+    private var placed = false
+    private var guideWanted = false
+
+    /** The TV guide itself, on its channels: what ferry://guide means, whichever section was open last. */
+    private fun openGuide() {
+        covered = false
+        nav.reset()
+        // Just launched: the place from last time is still being read, and would go over this one.
+        if (!placed) { guideWanted = true; return }
+        guideWanted = false
+        section = Section.GUIDE
+        if (guideGroup == PROVIDER) guideGroup = ALL // lists of streams, not a guide
+        returnTo = GuideReturn.CHANNELS
         returnSignal++
     }
 
@@ -160,6 +180,8 @@ class MainActivity : ComponentActivity() {
     }
     // Launched (or brought back from Home) without a deep link: offer the last channel.
     private var pendingResume = false
+    /** Bringing back the last channel. Dropped when a link turns up, which Android can deliver after [onStart]. */
+    private var resuming: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -174,6 +196,8 @@ class MainActivity : ComponentActivity() {
             val (sec, grp) = graph.settings.lastPlace()
             sec?.let { name -> Section.entries.firstOrNull { it.name == name }?.let { section = it } }
             grp?.let { guideGroup = it }
+            placed = true
+            if (guideWanted) openGuide()
             // First run (no playlists yet): open on the pairing card rather than an empty guide
             // that says to go to Settings.
             if (DeepLinks.parse(intent) == null && runCatching { graph.db.sources().all().isEmpty() }.getOrDefault(false)) {
@@ -248,7 +272,7 @@ class MainActivity : ComponentActivity() {
                             active = guideActive,
                             playerShowing = screen == Screen.PLAYER,
                             returnSignal = returnSignal,
-                            returnToRail = returnToRail,
+                            returnTo = returnTo,
                             onOpenPlayer = { openPlayer() },
                             onOpenSettings = { nav.open(Screen.SETTINGS) },
                             onOpenSearch = { nav.open(Screen.SEARCH) },
@@ -360,7 +384,7 @@ class MainActivity : ComponentActivity() {
         if (!pendingResume) { covered = false; return }
         pendingResume = false
         covered = true
-        lifecycleScope.launch {
+        resuming = lifecycleScope.launch {
             if (!graph.settings.resumeLastChannel() || graph.settings.lastChannelId() == null) {
                 covered = false
                 return@launch
@@ -391,17 +415,30 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         val action = DeepLinks.parse(intent)
-        if (action != null) pendingResume = false // a deep link says what to show
+        if (action != null) {
+            // A deep link says what to show. When Ferry was in the background Android starts it first and
+            // hands over the link second, by when it had begun bringing back the last channel instead.
+            pendingResume = false
+            resuming?.cancel()
+            guideWanted = false
+            Logs.i("Ferry", "Link: ${intent?.data ?: intent?.action}")
+        }
         when (action) {
             is LaunchAction.Play -> {
-                // App not on screen yet (launched by HA / a deep link): straight into the stream.
-                if (screen != Screen.PLAYER && !graph.uiVisible.value) openPlayerInstantly() else { nav.reset(); openPlayer() }
+                // Opening for this (launched by HA / a deep link): straight into the stream.
+                if (screen != Screen.PLAYER && (covered || !graph.uiVisible.value)) openPlayerInstantly() else { nav.reset(); openPlayer(); covered = false }
+                // Its own reminder has done its job.
+                graph.reminders.due.value?.let { if (it.channelId == (action.target as? PlayTarget.Id)?.id) graph.reminders.dismiss() }
                 lifecycleScope.launch {
-                    if (!graph.player.play(action.target)) backToGuide(rail = true)
+                    if (!graph.player.play(action.target)) openGuide()
                 }
             }
-            LaunchAction.Guide -> { covered = false; backToGuide(rail = true) }
-            is LaunchAction.Football -> { covered = false; openFootball(action.fixtureId) }
+            LaunchAction.Guide -> openGuide()
+            is LaunchAction.Football -> {
+                covered = false
+                graph.reminders.due.value?.let { if (it.fixtureId != null && it.fixtureId == action.fixtureId) graph.reminders.dismiss() }
+                openFootball(action.fixtureId)
+            }
             null -> Unit
         }
     }

@@ -103,6 +103,18 @@ sealed interface GuideFocus {
     data object Top : GuideFocus
     /** A particular channel (the one playing, coming back from the player). */
     data class Channel(val id: String) : GuideFocus
+    /** This channel if the list has it (the one last watched), otherwise the first. */
+    data class Near(val id: String?) : GuideFocus
+}
+
+/** Where focus goes when the guide comes back into view. */
+enum class GuideReturn {
+    /** The main menu: back from search, settings or sports. */
+    MENU,
+    /** The channel playing: back from the player. */
+    PLAYING,
+    /** Into the channels, near the one last watched: the guide was asked for by a link. */
+    CHANNELS,
 }
 
 /**
@@ -147,8 +159,8 @@ fun GuideScreen(
     playerShowing: Boolean,
     /** Bumped each time the guide comes back into view. */
     returnSignal: Int,
-    /** Coming back from search/settings/sports: focus the main menu rather than a channel. */
-    returnToRail: Boolean,
+    /** Where focus should go then. */
+    returnTo: GuideReturn,
     onOpenPlayer: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -310,11 +322,17 @@ fun GuideScreen(
     BackHandler(enabled = active && channelsFocused && !gridView) { backFromContent() }
     BackHandler(enabled = active && railFocused) { focusMenu() }
 
-    LaunchedEffect(Unit) { if (!playerShowing) { withFrameNanos { }; runCatching { menuFocus.requestFocus() } } }
-    // Back from the player (or search/settings/sports, which go to the main menu).
+    LaunchedEffect(Unit) { if (!playerShowing && returnTo != GuideReturn.CHANNELS) { withFrameNanos { }; runCatching { menuFocus.requestFocus() } } }
+    // Back from the player (or search/settings/sports, which go to the main menu), or opened by a link.
     LaunchedEffect(returnSignal) {
         if (returnSignal == 0) return@LaunchedEffect
-        if (returnToRail) { focusMenu(); return@LaunchedEffect }
+        if (returnTo == GuideReturn.MENU) { focusMenu(); return@LaunchedEffect }
+        if (returnTo == GuideReturn.CHANNELS) {
+            val last = graph.settings.lastChannelId()
+            level = Level.CONTENT
+            focusContent(GuideFocus.Near(last), false, effective)
+            return@LaunchedEffect
+        }
         val id = playingId
         val inList = id != null && (gridView || effective == PROVIDER || shown.any { it.id == id })
         if (!inList) { backFromContent(); return@LaunchedEffect }
@@ -333,6 +351,7 @@ fun GuideScreen(
         val index = when (val t = r.target) {
             GuideFocus.Top -> 0
             is GuideFocus.Channel -> shown.indexOfFirst { it.id == t.id }
+            is GuideFocus.Near -> shown.indexOfFirst { it.id == t.id }.coerceAtLeast(0)
         }
         if (index < 0) { if (r.target is GuideFocus.Channel) backFromContent(); return@LaunchedEffect }
         listTargetId = shown[index].id

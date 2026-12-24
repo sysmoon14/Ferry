@@ -12,7 +12,7 @@ sealed interface LaunchAction {
 }
 
 /**
- * ferry://channel/<channelId>
+ * ferry://channel/<channelId>     add ?tvg=<tvg-id> to still find it after the playlist renames it
  * ferry://stream/<channelId>      that stream only, as the provider list plays it (no fallback)
  * ferry://tvg/<tvg-id>            e.g. ferry://tvg/BBCOne.uk  (best for HA / NFC: survives re-imports)
  * ferry://number/<n>
@@ -61,7 +61,7 @@ object DeepLinks {
                 if (uri.scheme != "ferry") return null
                 val arg = uri.pathSegments.firstOrNull()
                 when (uri.host) {
-                    "channel" -> arg?.let { LaunchAction.Play(PlayTarget.Id(it)) }
+                    "channel" -> arg?.let { LaunchAction.Play(PlayTarget.Id(it, tvgId = uri.getQueryParameter("tvg"))) }
                     "stream" -> arg?.let { LaunchAction.Play(PlayTarget.Id(it, exact = true)) }
                     "tvg" -> arg?.let { LaunchAction.Play(PlayTarget.Tvg(it)) }
                     "number" -> arg?.toIntOrNull()?.let { LaunchAction.Play(PlayTarget.Number(it)) }

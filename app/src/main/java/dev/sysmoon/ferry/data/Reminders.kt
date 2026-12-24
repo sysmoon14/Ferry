@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,6 +45,9 @@ class ReminderManager(private val settings: Settings, scope: CoroutineScope) {
     private val _due = MutableStateFlow<Reminder?>(null)
     val due: StateFlow<Reminder?> = _due.asStateFlow()
 
+    /** Fired and not yet shown to anyone, for Harbour to say over whatever else is on. */
+    private val untold = ArrayList<Reminder>()
+
     private val _fired = MutableSharedFlow<Reminder>(extraBufferCapacity = 8)
     val fired: SharedFlow<Reminder> = _fired
 
@@ -52,17 +56,24 @@ class ReminderManager(private val settings: Settings, scope: CoroutineScope) {
 
     /** Adds or removes a reminder; returns true if one is now set. */
     suspend fun toggle(channel: ChannelEntity, programme: ProgrammeEntity): Boolean {
-        val key = "${channel.epgKey}@${programme.start}"
-        var set = false
+        val on = !has(channel, programme)
+        set(channel, programme, on)
+        return on
+    }
+
+    /** Adds a reminder, or removes it. */
+    suspend fun set(channel: ChannelEntity, programme: ProgrammeEntity, on: Boolean) {
+        val r = Reminder(channel.primaryId ?: channel.id, channel.epgKey, programme.start, programme.stop, programme.title, channel.displayName)
         settings.updateReminders { list ->
-            if (list.any { it.key == key }) list.filterNot { it.key == key }
-            else {
-                set = true
-                (list + Reminder(channel.primaryId ?: channel.id, channel.epgKey, programme.start, programme.stop,
-                    programme.title, channel.displayName)).sortedBy { it.start }
-            }
+            list.filterNot { it.key == r.key }.let { if (on) (it + r).sortedBy(Reminder::start) else it }
         }
-        return set
+    }
+
+    /** Hands over what has fired and is still on. Whoever takes it shows it, so Ferry doesn't ask again. */
+    fun take(now: Long = System.currentTimeMillis()): List<Reminder> {
+        val told = synchronized(untold) { untold.filter { it.stop > now }.also { untold.clear() } }
+        if (told.any { it.key == _due.value?.key }) _due.value = null
+        return told
     }
 
     fun hasFixture(f: Fixture): Boolean = reminders.value.any { it.fixtureId == f.id }
@@ -80,7 +91,11 @@ class ReminderManager(private val settings: Settings, scope: CoroutineScope) {
         return set
     }
 
-    fun dismiss() { _due.value = null }
+    fun dismiss() {
+        val key = _due.value?.key
+        synchronized(untold) { untold.removeAll { it.key == key } }
+        _due.value = null
+    }
 
     init {
         scope.launch {
@@ -94,13 +109,14 @@ class ReminderManager(private val settings: Settings, scope: CoroutineScope) {
     private suspend fun check() {
         val now = System.currentTimeMillis()
         _due.value?.let { if (it.stop <= now) _due.value = null }
-        val startingNow = reminders.value.filter { it.start <= now + it.lead }
+        val startingNow = settings.reminders.first().filter { it.start <= now + it.lead }
         if (startingNow.isEmpty()) return
         settings.updateReminders { list -> list.filterNot { r -> startingNow.any { it.key == r.key } } }
         // Only remind about programmes still on (Ferry may have been off when one started).
-        startingNow.filter { it.stop > now }.maxByOrNull { it.start }?.let { r ->
-            _due.value = r
-            _fired.tryEmit(r)
-        }
+        val on = startingNow.filter { it.stop > now }.sortedBy { it.start }
+        if (on.isEmpty()) return
+        synchronized(untold) { untold.removeAll { it.stop <= now }; untold += on }
+        _due.value = on.last()
+        on.forEach(_fired::tryEmit)
     }
 }

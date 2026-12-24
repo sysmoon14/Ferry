@@ -17,6 +17,11 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Reminders go to the home screen app when something other than Ferry is on. -->
+    <queries>
+        <package android:name="dev.sysmoon.harbour" />
+    </queries>
+
     <application
         android:name=".FerryApp"
         android:allowBackup="false"

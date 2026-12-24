@@ -5,6 +5,7 @@ import dev.sysmoon.ferry.data.displayName
 import dev.sysmoon.ferry.data.archiveDays
 import dev.sysmoon.ferry.data.MqttConfig
 import dev.sysmoon.ferry.data.ProgrammeEntity
+import dev.sysmoon.ferry.data.Reminder
 import dev.sysmoon.ferry.data.ProviderList
 import dev.sysmoon.ferry.data.StreamQuality
 import dev.sysmoon.ferry.data.SourceEntity
@@ -96,6 +97,28 @@ internal fun nowOn(channels: List<ChannelEntity>, listings: List<ProgrammeEntity
         NowDto(c.id, on.title, on.start, on.stop, next?.title, next?.stop)
     }
 }
+
+/** A programme coming up on a channel. [reminder]: Ferry will say when it starts. */
+@Serializable data class LaterDto(val title: String, val start: Long, val stop: Long, val reminder: Boolean = false)
+
+/** What is on at [now] and what follows, in order. Where guides overlap, only one of them is listed. */
+internal fun later(listings: List<ProgrammeEntity>, reminded: Set<Long>, now: Long, most: Int): List<LaterDto> {
+    val first = onAir(listings, now)
+    val out = ArrayList<ProgrammeEntity>()
+    if (first != null) out += first
+    for (p in listings.sortedBy { it.start }) {
+        if (out.size >= most) break
+        if (p.start > now && p.start >= (out.lastOrNull()?.stop ?: 0) - 60_000) out += p
+    }
+    return out.map { LaterDto(it.title, it.start, it.stop, it.start in reminded) }
+}
+
+/** A reminder that is set, or has just come due. [fixtureId] when it is for a match rather than a channel. */
+@Serializable data class ReminderDto(val channelId: String, val channel: String, val title: String, val start: Long, val stop: Long, val fixtureId: String? = null)
+internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start, stop, fixtureId)
+
+/** Turns the reminder for the programme starting at [start] on or off. */
+@Serializable data class ReminderInput(val channelId: String, val start: Long, val on: Boolean = true)
 
 @Serializable data class OptionsDto(
     val mergeDuplicates: Boolean,

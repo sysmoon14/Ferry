@@ -30,6 +30,7 @@ class FerryService : Service() {
     private lateinit var nsd: NsdAdvertiser
     private var refreshJob: Job? = null
     private var syncJob: Job? = null
+    private var harbourJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -63,6 +64,12 @@ class FerryService : Service() {
                 delay(30 * 60_000L)
             }
         }
+        // Ferry shows its own reminders while it is on screen. Over anything else, Harbour does.
+        harbourJob = g.scope.launch {
+            g.reminders.fired.collect {
+                if (!g.uiVisible.value) sendBroadcast(Intent(HARBOUR_REMINDER).setPackage(HARBOUR))
+            }
+        }
         syncJob = g.scope.launch {
             delay(60_000) // let start-up and the first tune finish
             while (isActive) {
@@ -77,6 +84,7 @@ class FerryService : Service() {
     override fun onDestroy() {
         refreshJob?.cancel()
         syncJob?.cancel()
+        harbourJob?.cancel()
         graph.mqtt.stop()
         nsd.unregister()
         server.stop()
@@ -107,6 +115,9 @@ class FerryService : Service() {
         private const val CHANNEL = "service"
         private const val NOTIFICATION_ID = 1
         private const val TAG = "FerryService"
+        /** The home screen app. It is told only that something is due, and asks what with its own pairing. */
+        private const val HARBOUR = "dev.sysmoon.harbour"
+        private const val HARBOUR_REMINDER = "dev.sysmoon.harbour.REMINDER"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, FerryService::class.java))

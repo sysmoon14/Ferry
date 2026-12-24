@@ -41,8 +41,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 sealed interface PlayTarget {
-    /** [exact]: that stream only, as the provider list plays it (no other streams, no fallback). */
-    data class Id(val id: String, val exact: Boolean = false) : PlayTarget
+    /**
+     * [exact]: that stream only, as the provider list plays it (no other streams, no fallback).
+     * [tvgId] finds the channel again if the playlist has renamed it since (its id is made from its name).
+     */
+    data class Id(val id: String, val exact: Boolean = false, val tvgId: String? = null) : PlayTarget
     data class Tvg(val tvgId: String) : PlayTarget
     data class Number(val number: Int) : PlayTarget
     data class Name(val name: String) : PlayTarget
@@ -450,7 +453,7 @@ class PlayerController(
     }
 
     suspend fun resolve(target: PlayTarget): ChannelEntity? = when (target) {
-        is PlayTarget.Id -> db.channels().get(target.id)
+        is PlayTarget.Id -> db.channels().get(target.id) ?: target.tvgId?.let { db.channels().byTvgId(it) }
         is PlayTarget.Tvg -> db.channels().byTvgId(target.tvgId)
         // In the Sky layout, numbers are Sky's (101 = BBC One).
         is PlayTarget.Number -> (if (settings.skyLayout()) db.channels().bySkyNumber(target.number) else null)

@@ -241,6 +241,7 @@ fun GuideGrid(
         val index = when (val t = r.target) {
             GuideFocus.Top -> 0
             is GuideFocus.Channel -> channels.indexOfFirst { it.id == t.id }
+            is GuideFocus.Near -> channels.indexOfFirst { it.id == t.id }.coerceAtLeast(0)
         }
         // Back from the player with the channel not in this list: the group list is the place.
         if (index < 0) { if (r.target is GuideFocus.Channel) onBackToGroups(); return@LaunchedEffect }
