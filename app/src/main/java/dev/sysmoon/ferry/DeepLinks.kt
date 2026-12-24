@@ -2,6 +2,7 @@ package dev.sysmoon.ferry
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import dev.sysmoon.ferry.player.PlayTarget
 
 sealed interface LaunchAction {
@@ -26,6 +27,8 @@ sealed interface LaunchAction {
  */
 object DeepLinks {
     const val ACTION_PLAY = "dev.sysmoon.ferry.action.PLAY"
+    private const val ASKED_AT = "asked_at"
+    private const val GOOD_FOR_MS = 60_000L
 
     /**
      * Used by MQTT and the web API to start playback. Going through the activity (rather than
@@ -35,6 +38,7 @@ object DeepLinks {
     fun playIntent(context: Context, target: PlayTarget): Intent =
         Intent(context, MainActivity::class.java).apply {
             action = ACTION_PLAY
+            putExtra(ASKED_AT, SystemClock.elapsedRealtime())
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             when (target) {
                 is PlayTarget.Id -> { putExtra("channel_id", target.id); putExtra("exact", target.exact) }
@@ -45,10 +49,17 @@ object DeepLinks {
             }
         }
 
+    /**
+     * Android keeps a request it didn't let open Ferry, and hands it over whenever Ferry is next opened. By then
+     * nobody is waiting for that channel. One without a time (an `am start`, say) is always good.
+     */
+    fun outOfDate(askedAt: Long, now: Long): Boolean = askedAt >= 0 && now - askedAt > GOOD_FOR_MS
+
     fun parse(intent: Intent?): LaunchAction? {
         intent ?: return null
         return when (intent.action) {
             ACTION_PLAY -> {
+                if (outOfDate(intent.getLongExtra(ASKED_AT, -1L), SystemClock.elapsedRealtime())) return null
                 val target = intent.getStringExtra("channel_id")?.let { PlayTarget.Id(it, intent.getBooleanExtra("exact", false)) }
                     ?: intent.getStringExtra("tvg_id")?.let { PlayTarget.Tvg(it) }
                     ?: intent.getStringExtra("name")?.let { PlayTarget.Name(it) }

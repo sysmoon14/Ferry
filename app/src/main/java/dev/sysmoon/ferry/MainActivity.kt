@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
     }
     // Launched (or brought back from Home) without a deep link: offer the last channel.
     private var pendingResume = false
-    /** Bringing back the last channel. Dropped when a link turns up, which Android can deliver after [onStart]. */
+    /** Bringing back the last channel, or finding the one a link asks for. Dropped when a (newer) link turns up, which Android can deliver after [onStart]. */
     private var resuming: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -475,7 +475,8 @@ class MainActivity : ComponentActivity() {
                 if (screen != Screen.PLAYER && (covered || !graph.uiVisible.value)) openPlayerInstantly() else { nav.reset(); openPlayer(); covered = false }
                 // Its own reminder has done its job.
                 graph.reminders.due.value?.let { if (it.channelId == (action.target as? PlayTarget.Id)?.id) graph.reminders.dismiss() }
-                lifecycleScope.launch {
+                // Two can arrive together: the next one cancels this if it is still finding its channel, so the last one wins.
+                resuming = lifecycleScope.launch {
                     if (!graph.player.play(action.target)) openGuide()
                 }
             }
