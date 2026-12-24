@@ -108,6 +108,8 @@ class CatchupProbe(private val http: OkHttpClient) {
     /** The stream's #EXTINF line from the provider's M3U: catchup / catchup-source attributes give the URL scheme. */
     private fun m3uLine(base: String, user: String, pass: String, id: String): List<String> = runCatching {
         val url = "$base/get.php?username=$user&password=$pass&type=m3u_plus&output=ts"
+        // The header and catchup-source can carry the login as well as the stream's own line.
+        fun masked(line: String) = mask(line, user, pass)
         http.newCall(Request.Builder().url(url).header("User-Agent", ChannelRepository.USER_AGENT).build()).execute().use { r ->
             val reader = r.body!!.charStream().buffered()
             var last = ""
@@ -115,10 +117,10 @@ class CatchupProbe(private val http: OkHttpClient) {
             var n = 0
             while (true) {
                 val line = reader.readLine() ?: break
-                if (n++ == 0) header = line.take(300)
+                if (n++ == 0) header = masked(line).take(300)
                 if (line.startsWith("#EXTINF")) last = line
                 else if (line.contains("/$id.") || line.endsWith("/$id")) {
-                    return@use listOf("m3u header: $header", "m3u: ${last.take(600)}", "m3u url: " + line.replace(user, "U").replace(pass, "P"))
+                    return@use listOf("m3u header: $header", "m3u: ${masked(last).take(600)}", "m3u url: " + masked(line))
                 }
             }
             listOf("m3u: stream not found in $n lines; header: $header")
@@ -140,4 +142,18 @@ class CatchupProbe(private val http: OkHttpClient) {
 
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+
+    companion object {
+        /** [user] and [pass] as they stand in a live URL; a playlist also writes them plain, or as a query. */
+        internal fun mask(line: String, user: String, pass: String): String {
+            fun forms(s: String): List<String> {
+                val plain = runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+                return listOf(s, plain, java.net.URLEncoder.encode(plain, "UTF-8"))
+            }
+            // Longest first, so one inside the other can't leave a piece behind.
+            return (forms(user).map { it to "U" } + forms(pass).map { it to "P" })
+                .filter { it.first.isNotEmpty() }.sortedByDescending { it.first.length }
+                .fold(line) { out, (secret, letter) -> out.replace(secret, letter) }
+        }
+    }
 }
