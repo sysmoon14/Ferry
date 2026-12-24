@@ -80,6 +80,12 @@ class MatchLookupTest {
         return MatchFinder.nameScore(f, ch, TeamNames.normalise(name), sides, day)?.first ?: 0
     }
 
+    @Test fun boxingDayIsntBoxing() {
+        check(90, liverpool to "Live Boxing Day Football: Liverpool v Chelsea", liverpool to "Boxing Day: Liverpool v Chelsea")
+        assertEquals(100, name(liverpool, "BOXING DAY | Liverpool v Chelsea"))
+        check(0, liverpool to "Live Boxing: Liverpool v Chelsea")
+    }
+
     @Test fun channelNames() {
         assertEquals(100, name(liverpool, "EPL 03: Liverpool vs Chelsea 26/12 15:00"))
         assertEquals(100, name(liverpool, "Liverpool v Chelsea | Sat 26th Dec 15:00"))

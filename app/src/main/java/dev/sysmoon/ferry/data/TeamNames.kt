@@ -304,7 +304,7 @@ object TeamNames {
         "nova sport", "polsat", "cosmote", "ssc", "astro", "optus", "stan", "fox", "tsn", "sportsnet", "usa network",
         "peacock", "paramount", "cbs", "nbc", "telemundo", "univision", "tudn", "rmc", "eurosport", "setanta", "match")
 
-    private val OTHER_SPORTS = Regex("""\b(rugby|super league|rhinos|nrl|nfl|nba|wnba|nhl|mlb|cricket|t20|darts|pdc|snooker|tennis|golf|pga|boxing|ufc|wwe|f1|formula|motogp|nascar|hockey|basketball|baseball|netball|kabaddi""" +
+    private val OTHER_SPORTS = Regex("""\b(rugby|super league|rhinos|nrl|nfl|nba|wnba|nhl|mlb|cricket|t20|darts|pdc|snooker|tennis|golf|pga|boxing(?! day)|ufc|wwe|f1|formula|motogp|nascar|hockey|basketball|baseball|netball|kabaddi""" +
         // The big clubs have teams at these too, in leagues of the same name.
         """|handball|balonmano|handbal|pallamano|ehf|basket|baloncesto|basquete?|basquetbol|koszykowka|pallacanestro|euroleague|euroliga|eurocup|acb|endesa|volleyball|volley|voleibol|voleybol|volleybal|pallavolo|siatkowka|cev|water polo|waterpolo|badminton|cycling|padel)\b""")
     fun otherSport(name: String) = OTHER_SPORTS.containsMatchIn(normalise(name))

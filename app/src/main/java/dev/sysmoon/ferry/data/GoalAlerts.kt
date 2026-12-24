@@ -64,8 +64,11 @@ internal fun mayBeWatching(f: Fixture, on: NowPlaying): Boolean {
     val sides = TeamNames.Sides(TeamNames.aliases(f.home), TeamNames.aliases(f.away))
     val names = listOfNotNull(channel, on.stream).map { TeamNames.normalise(it.name) }
     if (names.any { sides.named(it) { true } != TeamNames.Sides.NONE }) return true
-    val sports = listOfNotNull(channel, on.stream).any { TeamNames.isSportsChannel(it) || MatchFinder.FREE_TO_AIR.containsMatchIn(it.name) || MatchFinder.FREE_TO_AIR.containsMatchIn(it.displayName) }
-    val p = on.now ?: return sports
+    val shown = listOfNotNull(channel, on.stream)
+    val sports = shown.any { TeamNames.isSportsChannel(it) }
+    // Matches are on these too, among everything else.
+    val freeToAir = shown.any { MatchFinder.FREE_TO_AIR.containsMatchIn(it.name) || MatchFinder.FREE_TO_AIR.containsMatchIn(it.displayName) }
+    val p = on.now ?: return sports || freeToAir
     if (MatchFinder.listingScore(f, p, sides, onlyGame = false) > 0) return true
     val c = f.competition
     val title = TeamNames.normalise(p.title)
@@ -79,8 +82,9 @@ internal fun mayBeWatching(f: Fixture, on: NowPlaying): Boolean {
     // Two other teams.
     if (TeamNames.hasVersus(text)) return false
     if (c.isNamed(text) || c.isHinted(title)) return true
-    if (TeamNames.isMagazineShow(title)) return false
-    return sports && (VAGUE.containsMatchIn(title) || NOTHING_KNOWN.containsMatchIn(title) || title in names)
+    // A sports channel, and nothing says it's something else.
+    if (sports) return true
+    return freeToAir && !TeamNames.isMagazineShow(title) && (VAGUE.containsMatchIn(title) || NOTHING_KNOWN.containsMatchIn(title) || title in names)
 }
 
 /**

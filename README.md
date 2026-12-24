@@ -200,9 +200,9 @@ on its own; Back returns to the list.
 **Goal alerts** (off by default; Settings, or the web page under your clubs) put a small note in the corner
 when there's a goal in a My teams match and you're watching something else in Ferry: the score, who
 scored and when, for ten seconds, taking no button press. A goal that's then ruled out is said too. It
-never spoils a match: it stays quiet about one that is on, or was in the last five minutes, and when the
-guide is too vague to tell ("Live Premier League", or nothing at all on a sports channel) it takes it that
-the match is on. It's quiet on the Sports screen too, and when Ferry isn't on screen. Scores are asked for once a minute, only while one of your clubs is playing.
+never spoils a match: it stays quiet about one that is on, or was in the last five minutes, and when it
+can't tell ("Live Premier League", or anything on a sports channel that isn't plainly another match or
+another sport) it takes it that the match is on. It's quiet on the Sports screen too, and when Ferry isn't on screen. Scores are asked for once a minute, only while one of your clubs is playing.
 
 Home Assistant gets `sensor.<name>_next_match` (kick-off of the next My teams match, with title,
 competition, score and a `deep_link` attribute such as `ferry://football/401915382`), so an automation

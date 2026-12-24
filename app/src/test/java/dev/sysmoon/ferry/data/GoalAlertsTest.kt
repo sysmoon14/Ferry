@@ -74,7 +74,7 @@ class GoalAlertsTest {
             on("Sky Sports Main Event", null), on("ITV1 HD", null), on("beIN Sports 1", "No information available"), on("DAZN 1", "DAZN 1"),
             on("Event 14: Liverpool vs Chelsea", null, group = "PPV"), on("LIVERPOOL FC 1080p", "Something"),
             on("NBC Sports", "Liverpool v The Pensioners"), on("BBC One", "Match of the Day Live", "FA Cup or Premier League action."),
-            on("TNT Sports 1", "Premier League Tonight"),
+            on("TNT Sports 1", "Premier League Tonight"), on("Polsat Sport 1", "Pi\u0142ka no\u017cna: Liga angielska"), on("Sky Sports Main Event", "Boxing Day Special"),
         )) assertTrue("${o.channel?.name}: ${o.now?.title}", quiet(o))
     }
 
@@ -83,7 +83,7 @@ class GoalAlertsTest {
             on("BBC One", "EastEnders"), on("Film4", "The Italian Job"), on("CBeebies", null, group = "UK | Kids"),
             on("Sky Sports Main Event", "Live PL: Arsenal v Everton"), on("TNT Sports 2", "Live Premier League", "Arsenal v Everton at the Emirates."),
             on("Sky Sports F1", "Live Formula 1"), on("Sky Sports Cricket", "Live Test Cricket"), on("Sky Sports News", "Sports Desk"),
-            on("TNT Sports 4", "Marc Marquez: More Than A Comeback"), on("BBC One", "BBC News at Six", "The headlines from Liverpool.", from = 180, minutes = 30),
+            on("TNT Sports 4", "Live MotoGP"), on("ITV1", "The Chase"), on("Dave", "Would I Lie to You?"), on("BBC One", "BBC News at Six", "The headlines from Liverpool.", from = 180, minutes = 30),
         )) assertFalse("${o.channel?.name}: ${o.now?.title}", quiet(o))
         assertFalse(mayBeWatching(look("in", 0, 0), dev.sysmoon.ferry.player.NowPlaying()))
     }
