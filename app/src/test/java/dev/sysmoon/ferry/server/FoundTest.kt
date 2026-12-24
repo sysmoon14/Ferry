@@ -34,6 +34,11 @@ class FoundTest {
         find("the one", *(0..6).map { on("bbc1 hd", "The One Show", 1 + it * 24) }.toTypedArray(), on("dave", "The One That Got Away", 80)),
     )
 
+    @Test fun theVeryShowAskedForHasMoreOfItsShowings() = assertEquals(
+        (0..5).map { "The One Show bbc1 hd ${1 + it * 24}" } + "The One Show Extra dave 200",
+        find("the one show", *(0..8).map { on("bbc1 hd", "The One Show", 1 + it * 24) }.toTypedArray(), on("dave", "The One Show Extra", 200)),
+    )
+
     @Test fun onlyTheStartOfAWord() = assertEquals(
         listOf("The Art of Noise dave 1"), find("art", on("dave", "Party Time", 1), on("dave", "The Art of Noise", 1), on("dave", "Smart TV", 2)),
     )

@@ -150,7 +150,7 @@ internal fun titlePattern(q: String): String = java.text.Normalizer.normalize(q.
  * Those of [listings] with a word starting [q]: what's on now, the first channels in the guide
  * first unless one is called exactly that, and then the soonest. The same
  * programme at the same time on several channels is one result, on the first of [channels] to have
- * it, and one that's on every day doesn't push out the rest.
+ * it, and one that's on every day doesn't push out the rest (less so when it's the very one asked for).
  */
 internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<ChannelEntity>, reminded: Set<Pair<String, Long>>, now: Long, most: Int): List<FoundDto> {
     val words = " " + plainTitle(q)
@@ -162,7 +162,7 @@ internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<Ch
         .map { it to plainTitle(it.title) }.filter { (_, title) -> words in " $title" }
         .sortedWith(compareBy({ (p, _) -> if (p.start <= now) 0L else p.start }, { (_, title) -> title != words.trim() }, { (p, _) -> rank[p.channelKey] }))
         .distinctBy { (p, title) -> title to if (p.start <= now) 0L else p.start }
-        .filter { (_, title) -> showings.merge(title, 1, Int::plus)!! <= 3 }
+        .filter { (_, title) -> showings.merge(title, 1, Int::plus)!! <= if (title == words.trim()) 6 else 3 }
         .take(most).map { (p, _) -> FoundDto(best.getValue(p.channelKey).toDto(), p.title, p.start, p.stop, (p.channelKey to p.start) in reminded) }.toList()
 }
 
