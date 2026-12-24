@@ -61,4 +61,13 @@ class RulesTest {
         assertEquals("the end of one still on", Skip.Live, skip(20 * min, 20 * min + 30_000, aired = 21 * min))
         assertEquals("back is always possible", Skip.To(59 * min), skip(59 * min + 50_000, 59 * min + 20_000))
     }
+
+    // ---- What the provider answered
+
+    @Test fun aRefusalIsReadFromWhereverItIs() {
+        val android = java.io.IOException("Source error", java.net.ProtocolException("Received HTTP_PROXY_AUTH (407) code while not using proxy"))
+        assertEquals(407, PlayerController.httpCode(RuntimeException(android)))
+        assertNull(PlayerController.httpCode(java.io.IOException("Unable to connect (110)")))
+        assertNull(PlayerController.httpCode(java.net.ProtocolException("unexpected end of stream")))
+    }
 }

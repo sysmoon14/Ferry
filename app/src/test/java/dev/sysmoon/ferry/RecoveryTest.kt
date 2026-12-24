@@ -22,7 +22,7 @@ class RecoveryTest {
         r.tuned(3, 0)
         assertEquals(Action.Switch(1), r.onFailure(hadStarted = false))
         assertEquals(Action.Switch(2), r.onFailure(hadStarted = false))
-        // Every stream tried: a round from the best one, then give up after three rounds a minute.
+        // Every stream tried: a round from the best one, then give up after three rounds.
         assertEquals(Action.RetryRound, r.onFailure(hadStarted = false))
         assertEquals(0, r.index)
         assertEquals(Action.Switch(1), r.onFailure(hadStarted = false))
@@ -66,8 +66,38 @@ class RecoveryTest {
         assertEquals(Action.RetryRound, r.onFailure(hadStarted = false))
         assertEquals(Action.RetryRound, r.onFailure(hadStarted = false))
         assertEquals(Action.GiveUp, r.onFailure(hadStarted = false))
-        now += 61_000
-        assertEquals(Action.RetryRound, r.onFailure(hadStarted = false))
+        r.stable()
+        assertEquals("after playing steadily, afresh", Action.RetryRound, r.onFailure(hadStarted = false))
+    }
+
+    @Test
+    fun manySlowStreamsAreGivenUpOnToo() {
+        // Six streams at four seconds each: three rounds take over a minute, which used to go on for ever.
+        r.tuned(6, 0)
+        val actions = generateSequence { now += 4_000; r.onFailure(hadStarted = false) }.takeWhile { it != Action.GiveUp }.take(100).toList()
+        assertEquals(23, actions.size)
+        assertEquals(3, actions.count { it == Action.RetryRound })
+    }
+
+    @Test
+    fun anAccountInUseIsAskedAFewTimesNotEveryStream() {
+        r.tuned(6, 2)
+        val all = (0..5).toSet()
+        repeat(Recovery.MAX_WAITS) { assertEquals(Action.Wait, r.onBusy(all)) }
+        assertEquals(Action.GiveUp, r.onBusy(all))
+        assertEquals("the stream chosen, all along", 2, r.index)
+        assertEquals("the backstop's one more go", Action.GiveUp, r.onBusy(all))
+        r.tuned(6, 2)
+        assertEquals(Action.Wait, r.onBusy(all))
+    }
+
+    @Test
+    fun anAccountInUseLeavesTheOtherAccounts() {
+        r.tuned(4, 0)
+        assertEquals("0 to 2 are the same account's", Action.Switch(3), r.onBusy(setOf(0, 1, 2)))
+        assertEquals(Action.Wait, r.onBusy(setOf(3)))
+        r.stable()
+        assertEquals(Action.Switch(0), r.onBusy(setOf(3)))
     }
 
     @Test

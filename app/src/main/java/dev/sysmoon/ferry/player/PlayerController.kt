@@ -189,7 +189,7 @@ class PlayerController(
             _zoom.value = runCatching { Zoom.valueOf(settings.zoom()) }.getOrDefault(Zoom.FIT)
         }
         player = ExoPlayer.Builder(context, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http, extractors))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http, extractors).setLoadErrorHandlingPolicy(StartPolicy { streamStarted }))
             .setLoadControl(load)
             .setTrackSelector(trackSelector)
             .build()
@@ -686,6 +686,8 @@ class PlayerController(
         now: ProgrammeEntity?,
         next: ProgrammeEntity?,
         notice: String?,
+        /** Another go at a channel that failed: one paused in the meantime stays paused. */
+        again: Boolean = false,
     ) {
         val stream = streams.getOrNull(streamIndex) ?: channel
         fun state(s: PlaybackState, error: String? = null) =
@@ -720,7 +722,7 @@ class PlayerController(
                     .build()
             )
             player.prepare()
-            player.playWhenReady = true
+            if (!again) player.playWhenReady = true
             sync()
         }
         watchStart()
@@ -766,15 +768,19 @@ class PlayerController(
         val current = _state.value
         val channel = current.channel ?: return
         val from = streamIndex
-        val action = recovery.onFailure(hadStarted = streamStarted)
-        streams.getOrNull(from)?.takeIf { streams.size > 1 }?.let { failed -> scope.launch { noteFailure(failed.id) } }
+        val failed = streams.getOrNull(from)
+        // The account being in use says nothing about the stream.
+        val busy = error != null && httpCode(error) in ACCOUNT_BUSY
+        val action = if (busy) recovery.onBusy(streams.indices.filterTo(mutableSetOf()) { streams[it].sourceId == failed?.sourceId })
+            else recovery.onFailure(hadStarted = streamStarted)
+        if (!busy && failed != null && streams.size > 1) scope.launch { noteFailure(failed.id) }
         Logs.w(TAG, "Stream ${from + 1}/${streams.size} of ${channel.name} $reason (started=$streamStarted): $action")
         if (action is Recovery.Action.Switch) _events.tryEmit(PlayerEvent.Failover(reason, from + 1, action.index + 1, streams.size, channel.name))
         when (action) {
             Recovery.Action.RestartSame -> {
                 playJob?.cancel()
                 playJob = scope.launch {
-                    playCurrentStream(channel, current.now, current.next, notice = "Stream $reason — restarting it")
+                    playCurrentStream(channel, current.now, current.next, notice = "Stream $reason — restarting it", again = true)
                 }
             }
             is Recovery.Action.Switch -> {
@@ -783,7 +789,16 @@ class PlayerController(
                     val label = StreamQuality.parse(streams[action.index].name).label
                     val notice = "Stream ${from + 1} $reason — switching to stream ${action.index + 1} of ${streams.size}" +
                         (label?.let { " ($it)" } ?: "")
-                    playCurrentStream(channel, current.now, current.next, notice)
+                    playCurrentStream(channel, current.now, current.next, notice, again = true)
+                }
+            }
+            Recovery.Action.Wait -> {
+                playJob?.cancel()
+                playJob = scope.launch {
+                    val notice = "Your TV account is in use — trying again…"
+                    _state.update { it.copy(state = PlaybackState.BUFFERING, notice = notice) }
+                    delay(BUSY_WAIT_MS)
+                    playCurrentStream(channel, current.now, current.next, notice, again = true)
                 }
             }
             Recovery.Action.RetryRound -> {
@@ -792,7 +807,7 @@ class PlayerController(
                     val what = if (streams.size > 1) "All ${streams.size} streams $reason" else "Stream $reason"
                     _state.update { it.copy(state = PlaybackState.BUFFERING, notice = "$what — reconnecting…") }
                     delay(1_500)
-                    playCurrentStream(channel, current.now, current.next, notice = "Reconnected after the stream $reason")
+                    playCurrentStream(channel, current.now, current.next, notice = "Reconnected after the stream $reason", again = true)
                 }
             }
             Recovery.Action.GiveUp -> {
@@ -1091,6 +1106,9 @@ class PlayerController(
         /** Skips pressed this close together are one skip. */
         private const val SKIP_GATHER_MS = 400L
         private const val STALL_TIMEOUT_MS = 12_000L
+        /** A provider takes a few seconds to notice that the last channel has been let go. */
+        private const val BUSY_WAIT_MS = 2_500L
+        private val ACCOUNT_BUSY = setOf(407, 429, 458)
         /** Buffering this long after the stream was playing counts as a failure. */
         private const val MID_STALL_TIMEOUT_MS = 15_000L
         /** Playing this long counts as steady: the next failure gets a fresh round of backups. */
@@ -1101,21 +1119,20 @@ class PlayerController(
 
         /** Plain-language reason for a playback failure; falls back to ExoPlayer's code name. */
         fun describe(error: PlaybackException, catchup: Boolean): String {
-            var cause: Throwable? = error
-            while (cause != null) {
-                val code = (cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
-                    ?: Regex("""\((\d{3})\)""").find(cause.message.orEmpty())?.groupValues?.get(1)?.toInt()
-                        ?.takeIf { cause is java.net.ProtocolException }
-                if (code != null) return when (code) {
-                    401, 403 -> "provider refused the stream (HTTP $code) — check the account is active"
-                    404 -> if (catchup) "provider has no recording of this programme (HTTP 404)" else "stream not found (HTTP 404)"
-                    407, 429, 458 -> "provider refused the stream (HTTP $code) — usually the account's connection limit is in use"
-                    in 500..599 -> "provider server error (HTTP $code)"
-                    else -> "HTTP $code from provider"
-                }
-                cause = cause.cause
+            return when (val code = httpCode(error)) {
+                null -> error.errorCodeName
+                401, 403 -> "provider refused the stream (HTTP $code) — check the account is active"
+                404 -> if (catchup) "provider has no recording of this programme (HTTP 404)" else "stream not found (HTTP 404)"
+                in ACCOUNT_BUSY -> "your TV account is in use, probably on another TV (HTTP $code)"
+                in 500..599 -> "provider server error (HTTP $code)"
+                else -> "HTTP $code from provider"
             }
-            return error.errorCodeName
+        }
+
+        /** What the provider answered, if that's what went wrong. Android reports a 407 without its code. */
+        internal fun httpCode(error: Throwable): Int? = generateSequence(error) { it.cause }.firstNotNullOfOrNull { cause ->
+            (cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+                ?: (cause as? java.net.ProtocolException)?.message?.let { Regex("""\((\d{3})\)""").find(it) }?.groupValues?.get(1)?.toInt()
         }
     }
 
@@ -1125,4 +1142,16 @@ class PlayerController(
         val (current, next) = programmesFor(channel)
         _state.update { if (it.channel?.id == channel.id) it.copy(now = current, next = next) else it }
     }
+}
+
+/**
+ * A stream the provider turns down as it is asked for (gone, not allowed, account in use) isn't asked
+ * for another three times first: that took four seconds, for the same answer. Once it's playing, the
+ * usual goes at picking it up again are worth having, and nobody sees them.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class StartPolicy(private val started: () -> Boolean) : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (!started() && PlayerController.httpCode(loadErrorInfo.exception) in 400..499) androidx.media3.common.C.TIME_UNSET
+        else super.getRetryDelayMsFor(loadErrorInfo)
 }
