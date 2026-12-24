@@ -104,4 +104,9 @@ class DuplicatesTest {
             assertEquals(2, merged.first { it.primaryId == null }.streamCount)
         }
     }
+
+    @Test fun displayNamesAreTheSameRemembered() {
+        repeat(5_000) { StreamQuality.displayName("Channel $it HD") } // more than are kept
+        repeat(2) { assertEquals("Disney Jr.", StreamQuality.displayName("Disney Jr. FHD (1080p)")) }
+    }
 }

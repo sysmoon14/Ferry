@@ -1,5 +1,6 @@
 package dev.sysmoon.ferry.data
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,7 +131,7 @@ class SkyMatcherTest {
         assertEquals(null, SkyMatcher.regionalFamily("MUTV"))
     }
 
-    @Test fun regionalBackupsFollowTheOwnRegion() {
+    @Test fun regionalBackupsFollowTheOwnRegion() = runBlocking {
         fun row(id: String, name: String, pos: Int, primaryId: String? = null, q: Int = 0, sky: Int? = null) =
             ChannelEntity(id, 1, name, null, null, null, "http://x/$id", pos, null, primaryId = primaryId, quality = q, skyNumber = sky)
         val granada = row("gr", "ITV 1 Granada", 0, sky = 103)

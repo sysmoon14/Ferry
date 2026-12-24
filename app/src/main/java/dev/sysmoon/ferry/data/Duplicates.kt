@@ -1,5 +1,7 @@
 package dev.sysmoon.ferry.data
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * Providers often list one channel several times: "Disney Jr. FHD (1080p)", "… HD (720p)",
  * "… SD (576p)", plus "backup" feeds. Ferry folds these into one guide row that plays the best
@@ -26,6 +28,7 @@ object StreamQuality {
     }
 
     private const val UNKNOWN_HEIGHT = 600
+    private const val NAMES_KEPT = 2_000
 
     private val EXPLICIT_HEIGHT = Regex("""(?<![\d.])(2160|1440|1080|720|576|540|480|360)\s*[pi](?:\s*(\d{2,3}))?(?![a-z])""", RegexOption.IGNORE_CASE)
     private val FPS = Regex("""(?<!\d)(\d{2,3})\s*(?:fps|hz)(?![a-z])""", RegexOption.IGNORE_CASE)
@@ -64,16 +67,28 @@ object StreamQuality {
         return Info(height, fps?.takeIf { it in 10..240 }, BACKUP.containsMatchIn(name), LOW_BITRATE.containsMatchIn(name))
     }
 
+    private val EMPTY_BRACKETS = Regex("""[(\[{]\s*[|/,·-]*\s*[)\]}]""")
+    private val DANGLING = Regex("""\s*[|/,·-]+\s*$""")
+    private val SPACES = Regex("""\s+""")
+
+    /** Names lately shown: lists ask for the same few hundred again each time they are drawn. */
+    private val shown = ConcurrentHashMap<String, String>()
+
     /** "Disney Jr. FHD (1080p)" → "Disney Jr.": the name to show for a merged row. */
-    fun displayName(name: String): String = NOISE.replace(name, " ")
-        .replace(Regex("""[(\[{]\s*[|/,·-]*\s*[)\]}]"""), " ") // brackets left empty
-        .replace(Regex("""\s*[|/,·-]+\s*$"""), "")             // dangling separators
-        .replace(Regex("""\s+"""), " ")
+    fun displayName(name: String): String = shown[name] ?: strip(name).also {
+        if (shown.size >= NAMES_KEPT) shown.clear()
+        shown[name] = it
+    }
+
+    private fun strip(name: String): String = NOISE.replace(name, " ")
+        .replace(EMPTY_BRACKETS, " ")
+        .replace(DANGLING, "")
+        .replace(SPACES, " ")
         .trim()
         .ifEmpty { name.trim() }
 
     /** Comparison key: the display name without case or punctuation. "+1" channels stay distinct. */
-    fun matchKey(name: String): String = displayName(name).lowercase().filter { it.isLetterOrDigit() || it == '+' }
+    fun matchKey(name: String): String = strip(name).lowercase().filter { it.isLetterOrDigit() || it == '+' }
 }
 
 object Duplicates {
@@ -93,9 +108,12 @@ object Duplicates {
         val scored = channels.map { it.copy(quality = StreamQuality.parse(it.name).score, primaryId = null, streamCount = 1) }
         if (!enabled) return scored
 
+        fun guideId(ch: ChannelEntity) = ch.tvgId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val sharing = scored.groupingBy { guideId(it) }.eachCount()
         val groups = scored.groupBy { ch ->
-            val tvg = ch.tvgId?.trim()?.takeIf { it.isNotEmpty() }
-            if (tvg == null) ch.id else "${ch.hidden}\u0000${tvg.lowercase()}\u0000${StreamQuality.matchKey(ch.name)}"
+            val tvg = guideId(ch)
+            // Most guide IDs are used once: no need to work out those names.
+            if (tvg == null || sharing[tvg] == 1) ch.id else "${ch.hidden}\u0000$tvg\u0000${StreamQuality.matchKey(ch.name)}"
         }
         return groups.values.flatMap { members ->
             if (members.size == 1) return@flatMap members
