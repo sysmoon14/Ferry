@@ -38,11 +38,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -73,9 +76,12 @@ import dev.sysmoon.ferry.graph
 import dev.sysmoon.ferry.player.ZapScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.DateFormat
 import java.util.Date
 import androidx.tv.material3.rememberDrawerState
@@ -141,6 +147,8 @@ private fun MenuItem.section() = when (this) {
 }
 
 private val RAIL_WIDTH = 236.dp
+/** Longest a link waits for the channels before the menu opens after all. */
+private const val LANDING_MS = 6_000L
 /** Width of the collapsed nav rail: its 56dp icon items plus 12dp padding each side. */
 private val NAV_COLLAPSED = 80.dp
 
@@ -177,8 +185,13 @@ fun GuideScreen(
     val groupCounts by remember { dao.observeGroupCounts().map { rows -> rows.associate { it.name to it.count } }.catch { emit(emptyMap()) } }
         .collectAsState(initial = emptyMap())
     // Sky layout: Sky's sections replace provider groups; picked provider groups follow as extras.
-    val skyLayout by remember { graph.settings.skyLayout }.collectAsState(initial = false)
-    val skySections by remember { dao.observeSkySections().catch { emit(emptyList()) } }.collectAsState(initial = emptyList())
+    // Null until read. Which list this is depends on them, and the wrong one mustn't show first: a jump
+    // to a channel landed in it, and lost its place when the right one came.
+    val skyChosen by remember { graph.settings.skyLayout }.collectAsState(initial = null as Boolean?)
+    val skyFound by remember { dao.observeSkySections().catch { emit(emptyList()) } }.collectAsState(initial = null as List<String>?)
+    val settled = skyChosen != null && skyFound != null
+    val skyLayout = skyChosen == true
+    val skySections = skyFound.orEmpty()
     val skyExtras by remember { graph.settings.skyExtraGroups }.collectAsState(initial = emptySet())
     val sky = skyLayout && skySections.isNotEmpty()
     val railGroups = if (sky) groups.filter { it in skyExtras } else groups
@@ -199,12 +212,14 @@ fun GuideScreen(
     val effective = when {
         section == Section.FAVOURITES -> FAVOURITES
         selected == RECENT && recents.isEmpty() -> ALL
-        groups.isEmpty() && selected != FAVOURITES -> selected // lists still loading: keep the selection
+        (groups.isEmpty() || !settled) && selected != FAVOURITES -> selected // lists still loading: keep the selection
         selected in validKeys -> selected
         else -> ALL
     }
-    val shownFlow = remember(effective, sky) {
+    val wanted = Triple(effective, sky, settled)
+    val shownFlow = remember(wanted) {
         when {
+            !settled -> kotlinx.coroutines.flow.emptyFlow<List<ChannelEntity>>()
             effective == FAVOURITES -> dao.observeFavourites()
             effective == PROVIDER -> kotlinx.coroutines.flow.flowOf(emptyList<ChannelEntity>()) // ProviderBrowser loads its own
             effective == RECENT -> graph.settings.recents.flatMapLatest { ids ->
@@ -214,13 +229,13 @@ fun GuideScreen(
             effective == ALL -> dao.observeFirst(GUIDE_LIMIT)
             effective.startsWith(SKY_PREFIX) -> dao.observeSkySection(effective.removePrefix(SKY_PREFIX))
             else -> dao.observeGroup(effective, GUIDE_LIMIT)
-        }.catch { emit(emptyList()) }.map { effective to it }
+        }.catch { emit(emptyList()) }.map { wanted to it }
     }
-    // Tagged with the group it belongs to: collectAsState keeps the previous group's rows until the
+    // Tagged with the list it belongs to: collectAsState keeps the previous group's rows until the
     // new query emits, and showing (or focusing) those for a frame is the "opens at 121" jump.
-    val loaded by shownFlow.collectAsState(initial = effective to emptyList())
-    val loading = loaded.first != effective
-    val shown = if (loading) emptyList() else loaded.second
+    val loaded by shownFlow.collectAsState(initial = null)
+    val loading = loaded?.first != wanted
+    val shown = if (loading) emptyList() else loaded?.second.orEmpty()
     val zapScope = when {
         effective == FAVOURITES -> ZapScope.Favourites
         effective == RECENT -> ZapScope.Recent
@@ -322,15 +337,25 @@ fun GuideScreen(
     BackHandler(enabled = active && channelsFocused && !gridView) { backFromContent() }
     BackHandler(enabled = active && railFocused) { focusMenu() }
 
+    // On the way into the channels for a link: until the highlight is there, the menu can't have it and stays closed.
+    var landing by remember { mutableStateOf(returnTo == GuideReturn.CHANNELS) }
+    val nothingToShow by rememberUpdatedState(!loading && shown.isEmpty())
     LaunchedEffect(Unit) { if (!playerShowing && returnTo != GuideReturn.CHANNELS) { withFrameNanos { }; runCatching { menuFocus.requestFocus() } } }
     // Back from the player (or search/settings/sports, which go to the main menu), or opened by a link.
     LaunchedEffect(returnSignal) {
         if (returnSignal == 0) return@LaunchedEffect
+        landing = returnTo == GuideReturn.CHANNELS
         if (returnTo == GuideReturn.MENU) { focusMenu(); return@LaunchedEffect }
         if (returnTo == GuideReturn.CHANNELS) {
             val last = graph.settings.lastChannelId()
             level = Level.CONTENT
             focusContent(GuideFocus.Near(last), false, effective)
+            // It goes from the row for a moment when the programmes arrive, so it has to stay a while to count.
+            withTimeoutOrNull(LANDING_MS) {
+                snapshotFlow { channelsFocused to nothingToShow }.mapLatest { (there, empty) -> if (there) delay(500); there || empty }.first { it }
+            }
+            landing = false
+            if (!channelsFocused) focusMenu()
             return@LaunchedEffect
         }
         val id = playingId
@@ -341,10 +366,10 @@ fun GuideScreen(
     }
     // List view: carry out a focus request — scroll the row on screen, let it compose, focus it.
     var doneRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(focusRequest, gridView, shown.isEmpty()) {
+    LaunchedEffect(focusRequest, gridView, loading, shown.isEmpty()) {
         val r = focusRequest ?: return@LaunchedEffect
         // The grid and the provider list handle their own.
-        if (gridView || effective == PROVIDER || r.n == doneRequest || r.group != effective) return@LaunchedEffect
+        if (loading || gridView || effective == PROVIDER || r.n == doneRequest || r.group != effective) return@LaunchedEffect
         // The list may still be loading: wait for it (the effect runs again when rows arrive).
         if (shown.isEmpty()) { delay(1_500); if (shown.isEmpty()) { doneRequest = r.n; focusFailed(r) }; return@LaunchedEffect }
         doneRequest = r.n
@@ -370,8 +395,8 @@ fun GuideScreen(
     // that, leaving the menu focused but collapsed. So the open state is set here, from focus.
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var menuFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(menuFocused) {
-        drawerState.setValue(if (menuFocused) DrawerValue.Open else DrawerValue.Closed)
+    LaunchedEffect(menuFocused, landing) {
+        drawerState.setValue(if (menuFocused && !landing) DrawerValue.Open else DrawerValue.Closed)
     }
     ModalNavigationDrawer(
         modifier = Modifier.fillMaxSize().background(FerryColors.Deep),
@@ -381,6 +406,7 @@ fun GuideScreen(
                 open = drawerValue == DrawerValue.Open,
                 current = currentMenuItem,
                 menuFocus = menuFocus,
+                reachable = !landing,
                 onFocus = { menuFocused = it },
                 onEnter = ::enter,
             )
@@ -547,10 +573,11 @@ fun GuideScreen(
  * what's behind it), like the side menu of any streaming app.
  */
 @Composable
-private fun NavigationDrawerScope.NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester, onFocus: (Boolean) -> Unit, onEnter: (MenuItem) -> Unit) {
+private fun NavigationDrawerScope.NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester, reachable: Boolean, onFocus: (Boolean) -> Unit, onEnter: (MenuItem) -> Unit) {
     Column(
         Modifier
             .onFocusChanged { onFocus(it.hasFocus) }
+            .focusProperties { canFocus = reachable }
             .fillMaxHeight()
             .background(FerryColors.Deep)
             .padding(horizontal = 12.dp, vertical = 16.dp),

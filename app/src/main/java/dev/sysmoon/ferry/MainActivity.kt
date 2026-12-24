@@ -159,12 +159,12 @@ class MainActivity : ComponentActivity() {
     private fun openGuide() {
         covered = false
         nav.reset()
+        returnTo = GuideReturn.CHANNELS
         // Just launched: the place from last time is still being read, and would go over this one.
         if (!placed) { guideWanted = true; return }
         guideWanted = false
         section = Section.GUIDE
-        if (guideGroup == PROVIDER) guideGroup = ALL // lists of streams, not a guide
-        returnTo = GuideReturn.CHANNELS
+        guideGroup = ALL // every channel, whatever it was narrowed to last time
         returnSignal++
     }
 
@@ -190,7 +190,10 @@ class MainActivity : ComponentActivity() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         })
-        pendingResume = savedInstanceState == null
+        // Made again after Android closed it in the background is the same as coming back to it.
+        // The link it was first opened with is still there when it is made again: that one has been dealt with.
+        val link = intent.takeIf { savedInstanceState == null && it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && DeepLinks.parse(it) != null }
+        pendingResume = savedInstanceState?.getBoolean(RECONFIGURED) != true
         covered = pendingResume
         lifecycleScope.launch {
             val (sec, grp) = graph.settings.lastPlace()
@@ -200,11 +203,11 @@ class MainActivity : ComponentActivity() {
             if (guideWanted) openGuide()
             // First run (no playlists yet): open on the pairing card rather than an empty guide
             // that says to go to Settings.
-            if (DeepLinks.parse(intent) == null && runCatching { graph.db.sources().all().isEmpty() }.getOrDefault(false)) {
+            if (link == null && runCatching { graph.db.sources().all().isEmpty() }.getOrDefault(false)) {
                 nav.open(Screen.SETTINGS)
             }
         }
-        handle(intent)
+        handle(link)
         setContent {
             FerryTheme {
                 val playing by graph.player.state.collectAsState()
@@ -408,6 +411,11 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) graph.scope.launch { graph.player.stop() }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(RECONFIGURED, isChangingConfigurations)
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenReceiver) }
         super.onDestroy()
@@ -442,4 +450,6 @@ class MainActivity : ComponentActivity() {
             null -> Unit
         }
     }
+
+    private companion object { const val RECONFIGURED = "reconfigured" }
 }

@@ -60,6 +60,7 @@ import coil.compose.AsyncImage
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.ProgrammeEntity
 import dev.sysmoon.ferry.data.epgKey
@@ -68,8 +69,10 @@ import dev.sysmoon.ferry.data.shownNumber
 import dev.sysmoon.ferry.data.archiveDays
 import dev.sysmoon.ferry.graph
 import dev.sysmoon.ferry.player.ZapScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -158,7 +161,11 @@ fun GuideGrid(
                 if (lo >= hi) return@collectLatest
                 val keys = channels.subList(lo, hi).map { it.epgKey }.distinct().filter { it !in loaded }
                 if (keys.isEmpty()) return@collectLatest
-                val rows = runCatching { graph.db.programmes().window(keys, from, until) }.getOrDefault(emptyList()).groupBy { it.channelKey }
+                val rows = try { graph.db.programmes().window(keys, from, until).groupBy { it.channelKey } } catch (e: CancellationException) {
+                    // The list moved on (a jump to a channel far down it): these rows haven't been read, so they
+                    // mustn't count as having nothing on.
+                    throw e
+                } catch (e: Exception) { emptyMap() }
                 loaded += keys
                 val fresh = keys.associateWith { rows[it].orEmpty() }
                 // The first load of a new list / time block replaces everything (rows off screen
@@ -249,6 +256,9 @@ fun GuideGrid(
         cursorTime = System.currentTimeMillis()
         listState.scrollToItem(if (r.target == GuideFocus.Top) 0 else (index - 2).coerceAtLeast(0))
         val ch = channels[index]
+        // Opened by a link, nothing has been read yet. A highlight given to the row's empty cell would be lost
+        // to another row as its programmes replace it, so wait for them.
+        if (r.target is GuideFocus.Near) withTimeoutOrNull(2_000) { snapshotFlow { ch.epgKey in programmes }.first { it } }
         // The row and its cells compose over the next frame or two (longer on a slow TV, or while
         // the row's programmes are still arriving): keep trying rather than bouncing back to the
         // group list after one miss.
