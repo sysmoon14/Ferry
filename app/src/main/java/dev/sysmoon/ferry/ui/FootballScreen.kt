@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,6 +129,8 @@ class FootballState {
     private val lists = HashMap<String, LazyListState>()
     internal fun listState(page: String): LazyListState = lists.getOrPut(page) { LazyListState() }
     internal var grid = LazyGridState()
+    /** And how far along the tabs were: with many leagues they don't all fit. */
+    internal val row = LazyListState()
 
     internal fun open(f: Fixture) {
         fixture = f; lastFixtureId = f.id
@@ -396,13 +399,19 @@ private fun Tabs(state: FootballState, competitions: List<Competition>, haveMyTe
         }
     }
     // Moving along the tabs switches by itself (no OK needed), after a moment's pause so going past
-    // a tab doesn't build its list. Coming back up from the list, focusRestorer returns to the tab
-    // that was left, so the list doesn't change under you.
+    // a tab doesn't build its list. Coming back up from the list is always to the tab it belongs to, so
+    // the list doesn't change under you (the row is made again after a match: it's told which tab).
     var over by remember { mutableStateOf<FootballTab?>(null) }
     fun choose(t: FootballTab) { if (state.tab != t) state.tab = t }
     LaunchedEffect(over) { over?.let { delay(160); choose(it) } }
+    // The tab that's on has to be in sight to take the highlight.
+    LaunchedEffect(tabs) {
+        val seen = snapshotFlow { state.row.layoutInfo.visibleItemsInfo }.first { it.isNotEmpty() }
+        val at = tabs.indexOf(state.tab)
+        if (at >= 0 && seen.none { it.index == at }) state.row.scrollToItem(at)
+    }
     LazyRow(
-        modifier.focusRestorer().onPreviewKeyEvent { e ->
+        modifier.focusRestorer(focus).onPreviewKeyEvent { e ->
             // Down before the pause is up: into the list of the tab that's highlighted, not the one before.
             val next = over
             if (e.key != Key.DirectionDown || e.type != KeyEventType.KeyDown || next == null || next == state.tab) return@onPreviewKeyEvent false
@@ -410,6 +419,7 @@ private fun Tabs(state: FootballState, competitions: List<Competition>, haveMyTe
             if (next != FootballTab.Clubs) state.landing = Landing.FIRST_MATCH
             true
         },
+        state = state.row,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(tabs, key = { it.label }) { t ->
