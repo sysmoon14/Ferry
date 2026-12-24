@@ -350,6 +350,12 @@ class ChannelRepository(
         }
     }
 
+    // MERGE: stub (each source, then the Sky layout and guide gaps once)
+    suspend fun refreshAll(ids: List<Long>) = ids.forEach { refresh(it) }
+
+    // MERGE: stub (the listed channels get these choices, every other row goes back to what its group says)
+    suspend fun applyPrefsNow(sourceId: Long, prefs: List<ChannelPrefs>) { seedPrefs(sourceId, prefs); refresh(sourceId) }
+
     private suspend fun refreshChannels(src: SourceEntity, url: String): Int =
         open(url).bufferedReader().use { reader ->
             // Xtream-style M3Us also list films and series; Ferry is live TV only.

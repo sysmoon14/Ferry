@@ -60,6 +60,8 @@ class AppGraph(val context: Context) {
     val commands = RemoteCommands(this)
     val reminders = dev.sysmoon.ferry.data.ReminderManager(settings, scope)
     val sleep = dev.sysmoon.ferry.player.SleepTimer(scope) { player.stop() }
+    /** Playlist downloads, the Sky layout and guide gaps: one at a time, and not while something is playing. */
+    val guideWork = GuideWork.of(this)
     val sync = dev.sysmoon.ferry.server.SyncManager(this)
     val football = dev.sysmoon.ferry.data.FootballData(http, context.cacheDir)
     val footballPicks = dev.sysmoon.ferry.data.FootballPicks(settings, player, scope)
