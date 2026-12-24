@@ -664,14 +664,16 @@ class PlayerController(
         val start = if (channel.id == primary.id) 0 else list.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
         recovery.tuned(list.size, start)
         usage = null; askUsage = true
-        playCurrentStream(primary, found.now, found.next, notice)
-        settings.setLastChannelId(primary.id)
+        // On its own, and first: a stream refused at once has the next one started in this job's place, and
+        // whatever this job still had to do is never done.
+        this.scope.launch { settings.setLastChannelId(primary.id) }
         // "Recently watched" is for channels watched, not every one passed on the way.
         watchedJob?.cancel()
         watchedJob = this.scope.launch {
             delay(WATCHED_MS)
             if (_state.value.channel?.id == primary.id && streamStarted) settings.pushRecent(primary.id)
         }
+        playCurrentStream(primary, found.now, found.next, notice)
     }
 
     /** What's needed to tune a channel: its streams, best first, and what's on (so the card never flashes "No guide data"). */
