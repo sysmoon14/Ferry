@@ -400,14 +400,6 @@ class PlayerController(
         scope.launch { settings.setZoom(z.name) }
     }
 
-    /** Fit → Stretch → Zoom → Fit. Remembered across launches. */
-    fun cycleZoom(): Zoom {
-        val next = Zoom.entries[(_zoom.value.ordinal + 1) % Zoom.entries.size]
-        _zoom.value = next
-        scope.launch { settings.setZoom(next.name) }
-        return next
-    }
-
     // ---------- Backstop
     private var stuckSince = 0L
     private var lastFrames = -1L
@@ -530,15 +522,6 @@ class PlayerController(
         }
         supersede()
         playJob = this.scope.launch { play(channel, scope) }
-    }
-
-    /**
-     * Plays a specific stream of a row (chosen from the long-press menu). [row] is the row the menu
-     * was opened on, so a backup from another region still plays as that row (ITV 1 on 103).
-     */
-    fun startStream(stream: ChannelEntity, scope: ZapScope? = null, row: ChannelEntity? = null) {
-        supersede()
-        playJob = this.scope.launch { play(stream, scope ?: zapScope.takeIf { _state.value.channel != null }, row) }
     }
 
     /**

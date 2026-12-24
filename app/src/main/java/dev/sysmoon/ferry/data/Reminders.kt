@@ -221,8 +221,6 @@ class ReminderManager(private val settings: Settings, scope: CoroutineScope) {
     /** Hands over what has fired and is still on. Whoever takes it shows it, so Ferry doesn't ask again. */
     fun take(now: Long = System.currentTimeMillis()): List<Reminder> = queue.take(now).also { _due.value = queue.current(now) }
 
-    fun hasFixture(f: Fixture): Boolean = reminders.value.any { it.fixtureId == f.id }
-
     /** Adds or removes a reminder for a match (five minutes before kick-off); true if one is now set. */
     suspend fun toggleFixture(f: Fixture): Boolean {
         var set = false

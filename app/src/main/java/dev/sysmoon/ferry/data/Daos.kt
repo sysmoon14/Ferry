@@ -104,9 +104,6 @@ private const val LIST_ORDER = "favourite DESC, sortOrder, sourceId, COALESCE(nu
 @Dao
 interface ChannelDao {
     @Query("SELECT * FROM channels WHERE hidden = 0 AND primaryId IS NULL ORDER BY $LIST_ORDER")
-    fun observeVisible(): Flow<List<ChannelEntity>>
-
-    @Query("SELECT * FROM channels WHERE hidden = 0 AND primaryId IS NULL ORDER BY $LIST_ORDER")
     suspend fun visible(): List<ChannelEntity>
 
     /** Guide: one group at a time, capped, so huge lineups never load in full. */
@@ -125,9 +122,6 @@ interface ChannelDao {
     /** Ids only, in guide order: cheap even for 10k+ channels. */
     @Query("SELECT id FROM channels WHERE hidden = 0 AND primaryId IS NULL ORDER BY $LIST_ORDER")
     suspend fun visibleIds(): List<String>
-
-    @Query("SELECT * FROM channels WHERE hidden = 0 AND number = :number ORDER BY primaryId IS NOT NULL, favourite DESC LIMIT 1")
-    suspend fun byNumber(number: Int): ChannelEntity?
 
     /** The channels the lists show as [number] (see [shownNumber]), the likeliest first. */
     @Query("SELECT * FROM channels WHERE hidden = 0 AND COALESCE(skyNumber, number, position + 1) = :number ORDER BY skyNumber IS NULL, primaryId IS NOT NULL, number IS NULL, favourite DESC LIMIT 20")
@@ -253,9 +247,6 @@ interface ChannelDao {
     /** Zap order in the Sky layout: one section, or every Sky channel when [section] is null. */
     @Query("SELECT id FROM channels WHERE skyNumber IS NOT NULL AND hidden = 0 AND primaryId IS NULL AND (:section IS NULL OR skySection = :section) ORDER BY skyNumber")
     suspend fun skyIds(section: String?): List<String>
-
-    @Query("SELECT * FROM channels WHERE skyNumber = :number AND hidden = 0 AND primaryId IS NULL LIMIT 1")
-    suspend fun bySkyNumber(number: Int): ChannelEntity?
 
     // ---- Guide gaps
     @Query("SELECT COALESCE(tvgId, name) AS epgKey, name, tvgId, skyNumber FROM channels WHERE primaryId IS NULL AND hidden = 0")

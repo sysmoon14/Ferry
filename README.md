@@ -138,6 +138,8 @@ Everything is in `ui/Theme.kt` (colours, type, shapes, focus, tags, dialogs, ico
 - **CH+/CH−** count every press and tune where you stop, so three quick presses are three channels on.
 - **Pausing** live TV for more than a moment carries on from where you were, on channels with catch-up;
   elsewhere it goes back to live and says so. A catch-up programme that ends goes on to the next one.
+- **Back/forward 30 s** in catch-up add up: press five times and it goes two and a half minutes. Most
+  providers can only start a recording on a whole minute, so there a skip lands on the next one.
 - **Play, pause and stop** work from other apps' controls too (Home Assistant, a phone remote, voice).
 - **Back** returns to the guide with the stream still playing in the **mini player** (top-right). Pick the
   same channel to go back to full screen (the info card only pops up when the channel changes). Back from
@@ -237,6 +239,13 @@ Whatever piles up meanwhile is done in one go. **Refresh now**, adding a playlis
 straight away, and the web page shows what is running, what is waiting and what went wrong. New listings
 replace old ones in place and whatever a source no longer lists is dropped afterwards, so the guide
 never goes blank mid-refresh.
+
+- **A guide that can't be read** (or comes back empty) leaves the old listings alone. The channels still
+  refresh, and only the guide is tried again: after half an hour, then less and less often.
+- **A playlist that suddenly has under half its channels** is taken for a bad day at the provider: Ferry
+  keeps the old list and says so. If the next refresh finds the same, that is the new list.
+- **Favourites, hidden channels and order** are kept separately from the playlist, so a channel that
+  disappears for a while comes back as you had it.
 
 ### Guide gaps
 
