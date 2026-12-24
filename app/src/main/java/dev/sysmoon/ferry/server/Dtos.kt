@@ -150,13 +150,14 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
     val myTeams: List<String> = emptyList(),
     /** Bigger rows in the TV guide. */
     val guideComfortable: Boolean = false,
+    val goalAlerts: Boolean = false,
     /** Listings are due to be filled in once nothing is playing, or are being filled in now. */
     val guideWaiting: Boolean = false,
     val guideWorking: Boolean = false,
 )
 /** A club in one of the chosen competitions. */
 @Serializable data class TeamDto(val id: String, val name: String, val logo: String?)
-@Serializable data class CompetitionDto(val name: String, val label: String)
+@Serializable data class CompetitionDto(val name: String, val label: String, val area: String = "")
 @Serializable data class GuideGapsDto(val missing: Int, val fromSky: Int, val fromBackup: Int, val errors: List<String>, val at: Long, val fromSportsGuides: Int = 0)
 /** Partial update: only the fields sent are changed. */
 @Serializable data class OptionsInput(
@@ -168,6 +169,7 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
     val competitions: List<String>? = null,
     val myTeams: List<String>? = null,
     val guideComfortable: Boolean? = null,
+    val goalAlerts: Boolean? = null,
 )
 
 @Serializable data class SkyRegionDto(val id: Int, val name: String)

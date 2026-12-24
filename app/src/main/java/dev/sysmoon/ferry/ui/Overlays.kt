@@ -120,6 +120,34 @@ fun ReminderBanner(reminder: Reminder, onExpired: () -> Unit, modifier: Modifier
     }
 }
 
+/** A goal somewhere else: the score, who and when. It asks for nothing and goes by itself. */
+@Composable
+fun GoalNote(goal: dev.sysmoon.ferry.data.Goal, onDone: () -> Unit, modifier: Modifier = Modifier) {
+    LaunchedEffect(goal) { delay(10_000); onDone() }
+    val shape = RoundedCornerShape(16.dp)
+    val tint = if (goal.ours && !goal.ruledOut) FerryColors.Gold else FerryColors.Muted
+    Column(
+        modifier.width(340.dp).clip(shape).background(FerryColors.Navy.copy(alpha = 0.96f))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, FerryColors.Line), shape)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.tv.material3.Icon(FerryIcons.Football, null, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                (if (goal.ruledOut) "No goal: ruled out" else "Goal: ${goal.team.short}").uppercase(),
+                color = tint, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(goal.score, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            listOfNotNull(goal.scorer, goal.minute, goal.fixture.competition.label).joinToString("  ·  "),
+            color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** "Starts in 2 min", "Starting now", or for a reminder that was late to be seen, "Started 12 min ago". */
 internal fun startsIn(seconds: Int, match: Boolean): String = when {
     seconds > 90 -> "${if (match) "Kicks off" else "Starts"} in ${(seconds + 30) / 60} min"

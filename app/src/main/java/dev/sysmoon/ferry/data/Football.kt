@@ -46,6 +46,9 @@ enum class MatchState {
     OFF,
 }
 
+/** A goal as the match report has it: who for, who by and when ("67'"). */
+data class Scored(val teamId: String, val scorer: String, val minute: String?, val own: Boolean = false, val penalty: Boolean = false)
+
 /** How a finished match was settled. */
 enum class Finish { FULL_TIME, EXTRA_TIME, PENALTIES }
 
@@ -66,6 +69,8 @@ data class Fixture(
     /** The shoot-out score, when it went to penalties. */
     val homePens: String? = null,
     val awayPens: String? = null,
+    /** In order, where the scores service says. Not the shoot-out. */
+    val goals: List<Scored> = emptyList(),
 ) {
     val title: String get() = "${home.short} v ${away.short}"
 
@@ -300,8 +305,20 @@ class FootballData(http: OkHttpClient, private val cacheDir: File) {
                     finish = finish,
                     homePens = homePens.takeIf { finish == Finish.PENALTIES && homePens != awayPens },
                     awayPens = awayPens.takeIf { finish == Finish.PENALTIES && homePens != awayPens },
+                    goals = comp["details"].arr().orEmpty().mapNotNull { d -> scored(d.obj()) },
                 )
             }
+        }
+
+        private fun scored(o: JsonObject?): Scored? {
+            fun says(key: String) = o?.str(key) == "true"
+            if (!says("scoringPlay") || says("shootout")) return null
+            val by = o?.get("athletesInvolved").arr()?.firstOrNull().obj()
+            return Scored(
+                o?.get("team").obj()?.str("id") ?: return null,
+                by?.str("shortName") ?: by?.str("displayName") ?: return null,
+                o?.get("clock").obj()?.str("displayValue"), says("ownGoal"), says("penaltyKick"),
+            )
         }
 
         private val OFF_WORDS = listOf("postpone" to "Postponed", "abandon" to "Abandoned", "cancel" to "Cancelled", "suspend" to "Suspended")
@@ -354,10 +371,15 @@ class FootballPicks(
     private val scope: CoroutineScope,
 ) {
     private var job: Job? = null
+    @Volatile private var chosen: Pair<String, Set<String>>? = null
+
+    /** [channelId] was picked from the finder's list for [f]. */
+    fun isShowing(f: Fixture, channelId: String): Boolean = chosen?.let { (id, ids) -> id == f.id && channelId in ids } == true
 
     /** The user is watching [f] from the finder's list, [ids]: up and down moves through the rest of it. */
     fun started(f: Fixture, ids: Set<String>) {
         job?.cancel()
+        chosen = f.id to ids
         job = scope.launch {
             // The build-up doesn't count: that could be any programme before the match.
             delay((f.kickoff - EARLY_MS - System.currentTimeMillis()).coerceAtLeast(0))

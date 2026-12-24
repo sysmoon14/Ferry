@@ -428,7 +428,7 @@ private fun ResultList(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(text.uppercase(), color = FerryColors.Muted, style = MaterialTheme.typography.labelSmall,
         modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 12.dp))
 }

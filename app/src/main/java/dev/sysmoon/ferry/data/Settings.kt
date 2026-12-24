@@ -62,6 +62,7 @@ class Settings(private val context: Context) {
         val tokens = stringSetPreferencesKey("tokens")
         val mqttTls = booleanPreferencesKey("mqtt_tls")
         val guideComfortable = booleanPreferencesKey("guide_comfortable")
+        val goalAlerts = booleanPreferencesKey("goal_alerts")
         val recentSearches = stringPreferencesKey("recent_searches")
         val lastChannel = stringPreferencesKey("last_channel")
         val hiddenGroups = stringSetPreferencesKey("hidden_groups")
@@ -343,6 +344,10 @@ class Settings(private val context: Context) {
     /** Bigger rows and text in the TV guide, for watching from further away. */
     val guideComfortable: Flow<Boolean> = store.data.map { it[Keys.guideComfortable] ?: false }
     suspend fun setGuideComfortable(on: Boolean) = store.edit { it[Keys.guideComfortable] = on }
+
+    /** A note in the corner for a goal in a My teams match, while something else is on. */
+    val goalAlerts: Flow<Boolean> = store.data.map { it[Keys.goalAlerts] ?: false }.distinctUntilChanged()
+    suspend fun setGoalAlerts(on: Boolean) = store.edit { it[Keys.goalAlerts] = on }
     /** Hours of unattended playback before "Still watching?" (0 = never ask). */
     val idleStopHours: Flow<Int> = store.data.map { it[Keys.idleStopHours] ?: DEFAULT_IDLE_STOP_HOURS }
     suspend fun idleStopHours(): Int = idleStopHours.first()

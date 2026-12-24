@@ -68,6 +68,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 
 /**
  * Settings: a short list of things you can do from the TV, and the pairing card for everything
@@ -97,6 +98,8 @@ fun SettingsScreen(onBack: () -> Unit) {
     LaunchedEffect(flash) { if (flash != null) { delay(3_000); flash = null } }
     fun note(row: String, text: String) { flash = row to text }
     val comfortable by remember { graph.settings.guideComfortable }.collectAsState(initial = false)
+    val goalAlerts by remember { graph.settings.goalAlerts }.collectAsState(initial = false)
+    val noTeams by remember { graph.settings.myTeams.map { it.isEmpty() } }.collectAsState(initial = false)
     val hidden by remember { graph.db.channels().observeHiddenChannels().catch { emit(emptyList()) } }.collectAsState(initial = emptyList())
     val resume by remember { graph.settings.resumesLastChannel }.collectAsState(initial = true)
     val idleHours by remember { graph.settings.idleStopHours }.collectAsState(initial = Settings.DEFAULT_IDLE_STOP_HOURS)
@@ -165,6 +168,11 @@ fun SettingsScreen(onBack: () -> Unit) {
                     title = "Sports competitions",
                     detail = competitions.joinToString(", ") { it.label },
                 ) { dialog = SettingsDialog.COMPETITIONS }
+                SettingRow(
+                    icon = FerryIcons.Football,
+                    title = "Goal alerts: ${if (goalAlerts) "On" else "Off"}",
+                    detail = if (noTeams) "For My teams: choose your clubs in Sports first" else "A small note when there's a goal in a My teams match",
+                ) { scope.launch { graph.settings.setGoalAlerts(!goalAlerts) } }
                 SettingRow(
                     icon = FerryIcons.Play,
                     title = "Start on the last channel: ${if (resume) "On" else "Off"}",
@@ -392,8 +400,11 @@ private fun CompetitionsDialog(saved: Set<Competition>, onSet: (Set<Competition>
         Competition.entries, key = { it.name }, onDismiss = onDismiss,
     ) { c, modifier ->
         val only = on.singleOrNull() == c
-        DialogRow(c.label, if (only) "At least one has to stay on" else null, modifier, trailing = if (c in on) ({ Ticked() }) else null) {
-            if (!only) { on = if (c in on) on - c else on + c; onSet(on) }
+        Column {
+            if (Competition.entries.first { it.area == c.area } == c) SectionLabel(c.area.label)
+            DialogRow(c.label, if (only) "At least one has to stay on" else null, modifier, trailing = if (c in on) ({ Ticked() }) else null) {
+                if (!only) { on = if (c in on) on - c else on + c; onSet(on) }
+            }
         }
     }
 }

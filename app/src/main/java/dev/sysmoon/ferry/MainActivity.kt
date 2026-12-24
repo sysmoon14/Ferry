@@ -371,6 +371,17 @@ class MainActivity : ComponentActivity() {
                     }
                     if (covered) Box(Modifier.fillMaxSize().background(Color.Black))
                     if (sleepWarning) SleepWarning(Modifier.align(Alignment.TopCenter).padding(top = 32.dp))
+                    // A reminder has a question to answer, so it goes first. Sports shows the scores itself.
+                    val goals by graph.goals.waiting.collectAsState()
+                    val goal = goals.firstOrNull()
+                    if (goal != null && due == null && !covered && !stillWatching && screen != Screen.FOOTBALL) {
+                        // The guide has the small picture at the top.
+                        val full = screen == Screen.PLAYER
+                        dev.sysmoon.ferry.ui.GoalNote(
+                            goal, onDone = { graph.goals.shown(goal) },
+                            modifier = Modifier.align(if (full) Alignment.TopEnd else Alignment.BottomEnd).padding(horizontal = 32.dp, vertical = 28.dp),
+                        )
+                    }
                     due?.let { r ->
                         if (screen == Screen.PLAYER) {
                             dev.sysmoon.ferry.ui.ReminderBanner(

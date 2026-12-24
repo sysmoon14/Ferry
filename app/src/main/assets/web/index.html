@@ -254,11 +254,13 @@
       <div class="card">
         <h2>Football competitions</h2>
         <p class="muted small">Competitions shown on the Sports screen (fixtures from ESPN, free). Each one is a tab; My teams covers all of them.</p>
-        <div id="compList" class="row" style="flex-wrap:wrap;gap:8px 18px"></div>
+        <div id="compList"></div>
       </div>
       <div class="card">
         <h2>My teams</h2>
         <p class="muted small">Their matches come together under My teams on the Sports screen. Clubs from the competitions ticked above.</p>
+        <label class="row" style="gap:8px;align-items:center;width:auto"><input id="goalAlerts" type="checkbox" style="width:auto;flex:none"> Goal alerts</label>
+        <p class="muted small">A small note in the corner when there's a goal in one of their matches and you're watching something else in Ferry.</p>
         <div class="chips" id="teamMine"></div>
         <input id="teamQ" type="search" placeholder="Find a club">
         <ul class="list" id="teamList"></ul>
@@ -667,13 +669,18 @@
   async function loadSports() {
     const o = await api("/options");
     mine = new Set(o.myTeams);
-    $("compList").replaceChildren(...o.allCompetitions.map(c => {
+    put($("goalAlerts"), o.goalAlerts);
+    const box = c => {
       const i = el("input", { type: "checkbox", style: "width:auto;flex:none" });
       i.dataset.name = c.name; put(i, o.competitions.includes(c.name));
       saves(i, () => ({ competitions: [...$("compList").querySelectorAll("input")].filter(x => x.checked).map(x => x.dataset.name) }));
       i.addEventListener("change", () => again("teams", "sports", 1, loadTeams));
       return el("label", { className: "row", style: "gap:8px;align-items:center;width:auto" }, i, c.label);
-    }));
+    };
+    $("compList").replaceChildren(...[...new Set(o.allCompetitions.map(c => c.area))].flatMap(a => [
+      el("p", { className: "muted small", style: "margin:14px 0 6px" }, a),
+      el("div", { className: "row", style: "flex-wrap:wrap;gap:8px 18px" }, ...o.allCompetitions.filter(c => c.area === a).map(box)),
+    ]));
     renderTeams();
     await loadTeams();
   }
@@ -701,6 +708,7 @@
       : others > 0 ? `${others} more in My teams, from competitions that aren't ticked.` : "";
   }
   $("teamQ").oninput = renderTeams;
+  saves($("goalAlerts"), v => ({ goalAlerts: v }));
   loaders.sports = loadSports;
 
   // ---------- Channels

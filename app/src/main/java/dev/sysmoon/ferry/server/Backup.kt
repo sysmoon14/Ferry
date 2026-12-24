@@ -76,6 +76,7 @@ data class ExportSettings(
     val sportsGuides: Boolean? = null,
     val idleStopHours: Int? = null,
     val guideComfortable: Boolean? = null,
+    val goalAlerts: Boolean? = null,
 )
 
 @Serializable
@@ -158,6 +159,7 @@ object Backup {
                 sportsGuides = s.sportsGuides(),
                 idleStopHours = s.idleStopHours(),
                 guideComfortable = s.guideComfortable.first(),
+                goalAlerts = s.goalAlerts.first(),
             ),
             channels = channels,
             picks = pins.map { (row, stream) -> ExportPick(pinned[row] ?: ExportRef(0, "", id = row), pinned[stream] ?: ExportRef(0, "", id = stream)) }
@@ -411,6 +413,7 @@ object Backup {
             sportsGuides?.let { s.setSportsGuides(it) }
             idleStopHours?.let { s.setIdleStopHours(it) }
             guideComfortable?.let { s.setGuideComfortable(it) }
+            goalAlerts?.let { s.setGoalAlerts(it) }
         }
         e.picks?.let { s.setPinnedStreams(pins(it, ids)) }
 

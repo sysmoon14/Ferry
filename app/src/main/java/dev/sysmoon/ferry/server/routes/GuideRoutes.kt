@@ -98,6 +98,7 @@ internal fun Route.guideRoutes(api: ApiContext) {
             }
             o.myTeams?.let { g.settings.setMyTeams(it.toSet()) }
             o.guideComfortable?.let { g.settings.setGuideComfortable(it) }
+            o.goalAlerts?.let { g.settings.setGoalAlerts(it) }
             call.respond(options())
         }
         post("/guide/fill") {
