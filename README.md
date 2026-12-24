@@ -418,6 +418,7 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET | `/groups`, `/favourites` | |
 | GET | `/favourites/now` | what each favourite is showing: `id`, `title`, `start`, `stop` (epoch ms), and `next`, `nextStop`; channels without a guide are left out |
 | GET | `/popular/now` | what most people are likely to be watching: a `channel` and its `now` (as above) for each big match being played (with `match` and `competition`), then the UK's most watched channels in order. It goes by which channels the country watches most, not by live viewing figures |
+| GET | `/programmes?q=` | programmes with that in their title, on now first and then the soonest (up to 12, visible channels only): `channel`, `title`, `start`, `stop` (epoch ms), `reminder` |
 | GET | `/channels/{id}/later` | what is on that channel now and what follows (up to 12): `title`, `start`, `stop` (epoch ms), `reminder` |
 | GET | `/reminders` | the reminders that are set: `channelId`, `channel`, `title`, `start`, `stop`, `fixtureId` (for a match) |
 | POST | `/reminders` | `{channelId, start, on?}` sets the reminder for the programme starting then, or removes it (`on: false`) |

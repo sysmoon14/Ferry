@@ -129,6 +129,42 @@ internal fun later(listings: List<ProgrammeEntity>, reminded: Set<Long>, now: Lo
 @Serializable data class ReminderDto(val channelId: String, val channel: String, val title: String, val start: Long, val stop: Long, val fixtureId: String? = null)
 internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start, stop, fixtureId)
 
+/** One programme found by its name, on the channel it would be watched on. */
+@Serializable data class FoundDto(val channel: ChannelDto, val title: String, val start: Long, val stop: Long, val reminder: Boolean = false)
+
+/** Letters, digits and single spaces, so how a title is punctuated doesn't matter. */
+private fun plainTitle(s: String): String =
+    java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        .filterNot { it == '\'' || it == '\u2019' || Character.getType(it) == Character.NON_SPACING_MARK.toInt() }
+        .replace("&", " and ").replace(NOT_WORD, " ").trim()
+private val NOT_WORD = Regex("[^\\p{L}\\p{N}]+")
+
+/** What to ask the database for: the words in order with anything between them, and "hells" finding "Hell's". */
+internal fun titlePattern(q: String): String = java.text.Normalizer.normalize(q.lowercase(), java.text.Normalizer.Form.NFC)
+    // The database only knows capitals from small letters in plain English, so any other letter may be anything.
+    .filterNot { it == '\'' || it == '\u2019' }.map { if (it in 'a'..'z' || it in '0'..'9') it else if (it.isLetterOrDigit()) '_' else ' ' }.joinToString("")
+    .split(' ').filter { it.isNotEmpty() && it != "and" }
+    .joinToString("%") { w -> if (w.length > 3 && w.last() in "st") w.dropLast(1) + "%" + w.last() else w }
+
+/**
+ * Those of [listings] with a word starting [q], what's on now first and then the soonest. The same
+ * programme at the same time on several channels is one result, on the first of [channels] to have
+ * it, and one that's on every day doesn't push out the rest.
+ */
+internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<ChannelEntity>, reminded: Set<Pair<String, Long>>, now: Long, most: Int): List<FoundDto> {
+    val words = " " + plainTitle(q)
+    val rank = HashMap<String, Int>()
+    val best = HashMap<String, ChannelEntity>()
+    channels.sortedWith(compareBy({ it.skyNumber == null }, { it.skyNumber ?: 0 }, { it.position })).forEachIndexed { i, c -> if (best.putIfAbsent(c.epgKey, c) == null) rank[c.epgKey] = i }
+    val showings = HashMap<String, Int>()
+    return listings.asSequence().filter { it.stop > now && it.channelKey in best }
+        .map { it to plainTitle(it.title) }.filter { (_, title) -> words in " $title" }
+        .sortedWith(compareBy({ (p, _) -> if (p.start <= now) 0L else p.start }, { (_, title) -> !title.startsWith(words.trim()) }, { (p, _) -> rank[p.channelKey] }))
+        .distinctBy { (p, title) -> title to if (p.start <= now) 0L else p.start }
+        .filter { (_, title) -> showings.merge(title, 1, Int::plus)!! <= 3 }
+        .take(most).map { (p, _) -> FoundDto(best.getValue(p.channelKey).toDto(), p.title, p.start, p.stop, (p.channelKey to p.start) in reminded) }.toList()
+}
+
 /** Turns the reminder for the programme starting at [start] on or off. */
 @Serializable data class ReminderInput(val channelId: String, val start: Long, val on: Boolean = true)
 

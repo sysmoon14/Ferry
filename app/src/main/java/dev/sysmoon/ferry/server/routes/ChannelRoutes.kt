@@ -92,6 +92,17 @@ internal fun Route.channelRoutes(api: ApiContext) {
             val reminded = g.reminders.reminders.value.filter { it.epgKey == channel.epgKey }.map { it.start }.toSet()
             call.respond(later(g.db.programmes().upcoming(channel.epgKey, now, 40), reminded, now, 12))
         }
+        // By name, quickly enough to follow someone typing. /guide/search looks in descriptions too, and is slow.
+        get("/programmes") {
+            val q = call.request.queryParameters["q"].orEmpty().trim()
+            val pattern = titlePattern(q)
+            if (pattern.length < 2) return@get call.respond(emptyList<FoundDto>())
+            val now = System.currentTimeMillis()
+            val listings = g.db.programmes().search(pattern, now, 300)
+            val channels = listings.map { it.channelKey }.distinct().chunked(400).flatMap { g.db.channels().visibleByEpgKeys(it) }
+            val reminded = g.reminders.reminders.value.map { it.epgKey to it.start }.toSet()
+            call.respond(found(q, listings, channels, reminded, now, 12))
+        }
         get("/reminders") { call.respond(g.reminders.reminders.value.map { it.toDto() }) }
         post("/reminders") {
             val input = call.receive<ReminderInput>()
