@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -35,9 +34,13 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.sysmoon.ferry.Logs
 import dev.sysmoon.ferry.data.ProviderList
 import dev.sysmoon.ferry.data.StreamQuality
 import dev.sysmoon.ferry.graph
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Rail key for the provider list. */
 const val PROVIDER = "\u0000provider"
@@ -63,17 +66,8 @@ fun ProviderBrowser(
     val graph = LocalContext.current.graph
     val list = graph.repository.providerList
     var open by remember { mutableStateOf<ProviderList.Category?>(null) }
-    val categories by produceState<List<ProviderList.Category>?>(null, refreshKey) {
-        value = runCatching { list.categories() }.getOrDefault(emptyList())
-    }
-    val streams by produceState<List<ProviderList.Stream>?>(null, open, refreshKey) {
-        value = null
-        val c = open ?: return@produceState
-        value = runCatching { list.streams(c.sourceId, c.name) }.getOrDefault(emptyList())
-    }
     val nowPlaying by graph.player.state.collectAsState()
     val playingId = nowPlaying.stream?.id
-    val manySources = categories.orEmpty().map { it.sourceId }.distinct().size > 1
 
     val categoryState = remember { LazyListState() }
     val streamState = remember(open) { LazyListState() }
@@ -85,7 +79,35 @@ fun ProviderBrowser(
     val targetFocus = remember { FocusRequester() }
     fun focus(key: String, index: Int) { target = key to index; targetN++ }
 
-    fun categoryKey(c: ProviderList.Category) = "c${c.sourceId}:${c.name ?: "\u0000"}"
+    // The row the highlight is on, so a playlist refresh that takes it away can put it back on the
+    // one that's there now.
+    val at = remember { arrayOfNulls<Pair<String, Int>>(1) }
+    fun keep(keys: List<String>) {
+        val (key, index) = at[0] ?: return
+        if (focused && keys.isNotEmpty() && key !in keys) index.coerceAtMost(keys.lastIndex).let { focus(keys[it], it) }
+    }
+
+    // What's listed stays up while a refresh is read (every few seconds during one): blanking it
+    // threw the highlight out of the list.
+    val categories by produceState<List<ProviderList.Category>?>(null, refreshKey) {
+        val read = readOr(value ?: emptyList()) { list.categories() }
+        value = read
+        if (open == null) keep(read.map(::categoryKey))
+    }
+    val loaded by produceState<Pair<String, List<Entry>>?>(null, open, refreshKey) {
+        val c = open ?: return@produceState
+        val key = categoryKey(c)
+        val before = value?.takeIf { it.first == key }?.second
+        val read = readOr(before ?: emptyList()) {
+            val streams = list.streams(c.sourceId, c.name)
+            withContext(Dispatchers.Default) { streams.map(::Entry) }
+        }
+        value = key to read
+        if (before != null) keep(read.map { it.key })
+    }
+    val streams = loaded?.takeIf { it.first == open?.let(::categoryKey) }?.second
+
+    val manySources = remember(categories) { categories.orEmpty().distinctBy { it.sourceId }.size > 1 }
 
     // A move into the channels from the group list (or back from the player).
     var doneRequest by remember { mutableIntStateOf(0) }
@@ -98,7 +120,7 @@ fun ProviderBrowser(
             doneRequest = r.n
             val id = (r.target as? GuideFocus.Channel)?.id
             val index = rows.indexOfFirst { it.channel.id == id }.coerceAtLeast(0)
-            rows.getOrNull(index)?.let { focus("s${it.channel.id}", index) }
+            rows.getOrNull(index)?.let { focus(it.key, index) }
         } else {
             val cats = categories ?: return@LaunchedEffect
             doneRequest = r.n
@@ -110,23 +132,21 @@ fun ProviderBrowser(
         val state = if (open != null) streamState else categoryState
         if (state.layoutInfo.visibleItemsInfo.none { it.index == index }) state.scrollToItem((index - 2).coerceAtLeast(0))
         // The row composes over the next frame or two: keep trying before giving up.
-        for (attempt in 0 until 20) {
-            withFrameNanos { }
-            if (runCatching { targetFocus.requestFocus() }.isSuccess) break
-        }
+        targetFocus.requestWhenReady()
     }
     // Opening a category starts at its first stream; closing it goes back to that category.
     var opened by remember { mutableStateOf<ProviderList.Category?>(null) }
     LaunchedEffect(streams) {
         val rows = streams ?: return@LaunchedEffect
-        if (open != null && open != opened) { opened = open; rows.firstOrNull()?.let { focus("s${it.channel.id}", 0) } }
+        if (open != null && open != opened) { opened = open; rows.firstOrNull()?.let { focus(it.key, 0) } }
     }
     BackHandler(enabled = active && focused) {
         val c = open
         if (c == null) { onBack(); return@BackHandler }
         open = null
         opened = null
-        val index = categories.orEmpty().indexOf(c)
+        // By name: how many streams it has may have changed since it was opened.
+        val index = categories.orEmpty().indexOfFirst { categoryKey(it) == categoryKey(c) }
         if (index >= 0) focus(categoryKey(c), index)
     }
 
@@ -158,12 +178,13 @@ fun ProviderBrowser(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                items(cats!!, key = { categoryKey(it) }) { cat ->
+                itemsIndexed(cats!!, key = { _, it -> categoryKey(it) }) { i, cat ->
                     val key = categoryKey(cat)
                     ListItem(
                         selected = false,
                         onClick = { open = cat },
-                        modifier = if (target?.first == key) Modifier.focusRequester(targetFocus) else Modifier,
+                        modifier = Modifier.onFocusChanged { if (it.isFocused) at[0] = key to i }
+                            .then(if (target?.first == key) Modifier.focusRequester(targetFocus) else Modifier),
                         colors = ferryListItemColors(),
                         border = ferryListItemBorder(),
                         shape = ferryListItemShape(),
@@ -184,7 +205,7 @@ fun ProviderBrowser(
                 }
             }
             streams == null -> SkeletonRows(6, Modifier.weight(1f))
-            streams!!.isEmpty() -> EmptyMessage(
+            streams.isEmpty() -> EmptyMessage(
                 FerryIcons.Layers, "This category is empty now",
                 "The playlist changed since it was listed. Press Back for the categories.",
                 Modifier.weight(1f).fillMaxWidth(),
@@ -195,13 +216,14 @@ fun ProviderBrowser(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                items(streams!!, key = { "s${it.channel.id}" }) { s ->
+                itemsIndexed(streams, key = { _, it -> it.key }) { i, s ->
                     val ch = s.channel
                     val playing = ch.id == playingId
                     ListItem(
                         selected = playing,
                         onClick = { graph.player.startExact(ch); onOpenPlayer() },
-                        modifier = if (target?.first == "s${ch.id}") Modifier.focusRequester(targetFocus) else Modifier,
+                        modifier = Modifier.onFocusChanged { if (it.isFocused) at[0] = s.key to i }
+                            .then(if (target?.first == s.key) Modifier.focusRequester(targetFocus) else Modifier),
                         colors = ferryListItemColors(),
                         border = ferryListItemBorder(),
                         shape = ferryListItemShape(),
@@ -224,10 +246,7 @@ fun ProviderBrowser(
                         },
                         supportingContent = {
                             Text(
-                                listOfNotNull(
-                                    StreamQuality.parse(ch.name).label,
-                                    ch.tvgId?.let { "guide $it" } ?: "no guide id",
-                                ).joinToString("  ·  "),
+                                s.detail,
                                 color = FerryColors.Muted,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
@@ -246,4 +265,23 @@ fun ProviderBrowser(
             }
         }
     }
+}
+
+private fun categoryKey(c: ProviderList.Category) = "c${c.sourceId}:${c.name ?: "\u0000"}"
+
+/** A stream's row, with what it says worked out as the list is read rather than as it's drawn. */
+private class Entry(stream: ProviderList.Stream) {
+    val channel = stream.channel
+    val key = "s${channel.id}"
+    val detail = listOfNotNull(StreamQuality.parse(channel.name).label, channel.tvgId?.let { "guide $it" } ?: "no guide id").joinToString("  ·  ")
+}
+
+/** [read], or [otherwise] if it fails. Not for a read that was only cancelled: that has nothing to say. */
+private suspend fun <T> readOr(otherwise: T, read: suspend () -> T): T = try {
+    read()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Logs.w("Provider", "Couldn't read the provider list", e)
+    otherwise
 }

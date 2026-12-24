@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -86,19 +85,29 @@ fun ChannelMenu(
     val playingId = nowPlaying.stream?.id.takeIf { isPlaying }
     val zoom by graph.player.zoom.collectAsState()
     var tracksVersion by remember { mutableStateOf(0) }
+    // Read again a moment after one is picked: the player takes a little while to switch, and
+    // until it has, it still says the old one.
     val audio by produceState(emptyList<TrackOption>(), isPlaying, nowPlaying.state, tracksVersion) {
         value = if (isPlaying) graph.player.audioTracks() else emptyList()
+        if (isPlaying && tracksVersion > 0) { delay(500); value = graph.player.audioTracks() }
     }
     val subs by produceState(emptyList<TrackOption>(), isPlaying, nowPlaying.state, tracksVersion) {
         value = if (isPlaying) graph.player.textTracks() else emptyList()
+        if (isPlaying && tracksVersion > 0) { delay(500); value = graph.player.textTracks() }
     }
+    val quality = remember(streams) { streams.associate { it.id to StreamQuality.parse(it.name).label } }
     var picker by remember { mutableStateOf<Picker?>(null) }
+    // The row a picker was opened from, which is where Back from it goes.
+    var from by remember { mutableStateOf<Picker?>(null) }
+    fun choose(p: Picker) { from = p; picker = p }
 
     val first = remember { FocusRequester() }
     LaunchedEffect(picker) {
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
+        if (first.requestWhenReady() || picker != null) return@LaunchedEffect
+        from = null // that row has gone (the stream has no other tracks now): the top of the menu
+        first.requestWhenReady()
     }
+    fun landing(p: Picker?) = if (picker == null && from == p) Modifier.focusRequester(first) else Modifier
     // The menu usually opens while OK is still held (long press). Swallow the rest of that press,
     // or its key-up would "click" whatever the menu focused first.
     var armed by remember { mutableStateOf(false) }
@@ -142,24 +151,24 @@ fun ChannelMenu(
                     MenuRow(
                         icon = if (primary.favourite) FerryIcons.Star else FerryIcons.StarOutline,
                         title = if (primary.favourite) "Remove from favourites" else "Add to favourites",
-                        modifier = Modifier.focusRequester(first),
+                        modifier = landing(null),
                     ) {
                         scope.launch { graph.db.channels().setFavourite(primaryId, !primary.favourite); onDismiss() }
                     }
                 }
                 if (isPlaying) {
                     if (audio.size > 1) item("audio") {
-                        MenuRow(FerryIcons.Audio, "Audio", audio.firstOrNull { it.selected }?.label ?: "${audio.size} tracks") { picker = Picker.AUDIO }
+                        MenuRow(FerryIcons.Audio, "Audio", audio.firstOrNull { it.selected }?.label ?: "${audio.size} tracks", landing(Picker.AUDIO)) { choose(Picker.AUDIO) }
                     }
                     if (subs.isNotEmpty()) item("subs") {
-                        MenuRow(FerryIcons.Subtitles, "Subtitles", subs.firstOrNull { it.selected }?.label ?: "Off") { picker = Picker.SUBTITLES }
+                        MenuRow(FerryIcons.Subtitles, "Subtitles", subs.firstOrNull { it.selected }?.label ?: "Off", landing(Picker.SUBTITLES)) { choose(Picker.SUBTITLES) }
                     }
                     item("zoom") {
-                        MenuRow(FerryIcons.AspectRatio, "Picture", zoom.label) { picker = Picker.PICTURE }
+                        MenuRow(FerryIcons.AspectRatio, "Picture", zoom.label, landing(Picker.PICTURE)) { choose(Picker.PICTURE) }
                     }
                 }
                 item("hide") {
-                    MenuRow(FerryIcons.Hide, "Hide channel", "Bring it back from Settings › Hidden channels") { picker = Picker.HIDE }
+                    MenuRow(FerryIcons.Hide, "Hide channel", "Bring it back from Settings › Hidden channels", landing(Picker.HIDE)) { choose(Picker.HIDE) }
                 }
                 item("streams-head") {
                     Spacer(Modifier.height(10.dp))
@@ -181,7 +190,6 @@ fun ChannelMenu(
                     }
                 }
                 itemsIndexed(streams, key = { _, s -> s.id }) { i, s ->
-                    val info = StreamQuality.parse(s.name)
                     val playing = s.id == playingId
                     ListItem(
                         selected = playing,
@@ -198,7 +206,7 @@ fun ChannelMenu(
                         supportingContent = {
                             Text(
                                 listOfNotNull(
-                                    info.label ?: "quality unknown",
+                                    quality[s.id] ?: "quality unknown",
                                     when {
                                         streams.size <= 1 -> null
                                         s.id == pinnedId -> "your pick"
