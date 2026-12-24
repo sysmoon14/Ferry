@@ -572,6 +572,7 @@ private fun DetailPanel(
                 add(channel.displayName)
                 if (channel.streamCount > 1) add("${channel.streamCount} streams")
                 if (p != null && p.start > now && "${channel.epgKey}@${p.start}" !in reminded) add("OK to set a reminder")
+                if (p != null && p.stop <= now && !graph.player.canCatchUp(channel, p, now)) add("No catch-up")
             }
             if (channel.favourite) {
                 androidx.tv.material3.Icon(FerryIcons.Star, null, tint = FerryColors.Text, modifier = Modifier.size(14.dp))
@@ -623,7 +624,7 @@ private fun TimeRuler(grid: GridState, now: Long, slide: () -> Float) {
                     val nowShowing = now >= start && now < start + WINDOW_MS
                     // A mark the pill would sit on is left out; the pill says the time itself.
                     val marks = (-1..4).map { start + it * SLOT_MS }
-                        .filterNot { nowShowing && it > now - 13 * 60_000L && it < now + 6 * 60_000L }
+                        .filterNot { nowShowing && it > now - 15 * 60_000L && it < now + 7 * 60_000L }
                         .map { it to measurer.measure(time.format(Date(it)), style, softWrap = false, maxLines = 1) }
                     onDrawBehind {
                         marks.forEach { (t, l) -> drawText(l, FerryColors.Muted, Offset(perMs * (t - start) + 6.dp.toPx(), (size.height - l.size.height) / 2)) }

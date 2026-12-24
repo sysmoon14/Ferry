@@ -253,6 +253,10 @@ fun GuideScreen(
     var hiddenSignal by remember { mutableIntStateOf(0) }
     menuFor?.let { ChannelMenu(it, zapScope, onDismiss = { menuFor = null }, onPlayed = onOpenPlayer, onHidden = { hiddenSignal++ }, jumps = menuJumps) }
 
+    // OK on something still to come: this one, or every one? The bells that appear say the rest.
+    var remindFor by remember { mutableStateOf<Pair<ChannelEntity, dev.sysmoon.ferry.data.ProgrammeEntity>?>(null) }
+    remindFor?.let { (ch, p) -> ReminderDialog(ch, p) { remindFor = null } }
+
     // Where focus goes when it moves into the channels. Every way in names its target: picking a
     // group starts at the top; coming back from the player lands on the playing channel. Nothing
     // else moves the list or the focus (no restoring, no following the stream in the background).
@@ -478,7 +482,7 @@ fun GuideScreen(
                         onFocusFailed = focusFailed,
                         onOpenPlayer = onOpenPlayer,
                         onMenu = { ch, jumps -> menuJumps = jumps; menuFor = ch },
-                        onRemind = { ch, p -> scope.launch { graph.reminders.toggle(ch, p) } },
+                        onRemind = { ch, p -> remindFor = ch to p },
                         onBackToGroups = backFromContent,
                         modifier = Modifier.weight(1f),
                         detailAlpha = { 1f - railShown.value },

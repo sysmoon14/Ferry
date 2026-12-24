@@ -119,6 +119,9 @@ fun PlayerScreen(onBack: () -> Unit) {
     var control by remember { mutableStateOf(Control.PLAY_PAUSE) }
     var interaction by remember { mutableIntStateOf(0) }       // bumps reset the auto-hide timer
     var message by remember { mutableStateOf<String?>(null) }  // short hint, e.g. "Not on yet"
+    /** A programme still to come: remind about this one, or every one? */
+    var asking by remember { mutableStateOf<Pair<ChannelEntity, ProgrammeEntity>?>(null) }
+    asking?.let { (ch, p) -> ReminderDialog(ch, p) { said -> asking = null; if (said != null) message = said; interaction++ } }
     val recents by remember { graph.settings.recents }.collectAsState(initial = emptyList())
     /** The channel channel up/down has reached; it is tuned once they stop pressing. */
     val zapping by player.zapping.collectAsState()
@@ -233,11 +236,7 @@ fun PlayerScreen(onBack: () -> Unit) {
             p == null || (p.start <= t && p.stop > t) -> { player.start(ch, player.currentScope); closeCard() }
             p.stop <= t -> if (player.canCatchUp(ch, p, t)) { player.startCatchUp(ch, p, player.currentScope); closeCard() }
                 else { message = "No catch-up for this programme"; interaction++ }
-            else -> scope.launch {
-                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(p.start))
-                message = if (graph.reminders.toggle(ch, p)) "Reminder set — Ferry will let you know at $time" else "Reminder removed"
-                interaction++
-            }
+            else -> asking = ch to p
         }
     }
 
