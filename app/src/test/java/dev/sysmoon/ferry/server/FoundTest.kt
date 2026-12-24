@@ -29,6 +29,13 @@ class FoundTest {
         listOf("EastEnders bbc1 hd 3"), find("east", on("bbc1 wales", "EastEnders", 3), on("mystery", "EastEnders", 3), on("bbc1 hd", "EastEnders", 3)),
     )
 
+    @Test fun theSameShowingWithMoreToItsNameIsStillOne() {
+        assertEquals(listOf("EastEnders bbc1 hd 3"), find("eastenders", on("mystery", "EastEnders: 25/12/2026", 3), on("bbc1 hd", "EastEnders", 3)))
+        assertEquals(listOf("EastEnders: Christmas bbc1 hd 0"), find("east", on("mystery", "EastEnders", 0), on("bbc1 hd", "EastEnders: Christmas", 0)))
+        assertEquals("another time", 2, find("eastenders", on("mystery", "EastEnders: 25/12/2026", 4), on("bbc1 hd", "EastEnders", 3)).size)
+        assertEquals("a short name says too little", 2, find("news", on("mystery", "News", 3), on("bbc1 hd", "News at Six", 3)).size)
+    }
+
     @Test fun aDailyShowLeavesRoomForOthers() = assertEquals(
         listOf("The One Show bbc1 hd 1", "The One Show bbc1 hd 25", "The One Show bbc1 hd 49", "The One That Got Away dave 80"),
         find("the one", *(0..6).map { on("bbc1 hd", "The One Show", 1 + it * 24) }.toTypedArray(), on("dave", "The One That Got Away", 80)),

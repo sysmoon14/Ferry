@@ -150,7 +150,7 @@ internal fun titlePattern(q: String): String = java.text.Normalizer.normalize(q.
  * Those of [listings] with a word starting [q]: what's on now, the first channels in the guide
  * first unless one is called exactly that, and then the soonest. The same
  * programme at the same time on several channels is one result, on the first of [channels] to have
- * it, and one that's on every day doesn't push out the rest (less so when it's the very one asked for).
+ * it ("EastEnders" and "EastEnders: 25/12/2026" at the same minute are the same), and one that's on every day doesn't push out the rest (less so when it's the very one asked for).
  */
 internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<ChannelEntity>, reminded: Set<Pair<String, Long>>, now: Long, most: Int): List<FoundDto> {
     val words = " " + plainTitle(q)
@@ -158,10 +158,16 @@ internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<Ch
     val best = HashMap<String, ChannelEntity>()
     channels.sortedWith(compareBy({ it.skyNumber == null }, { it.skyNumber ?: 0 }, { it.position })).forEachIndexed { i, c -> if (best.putIfAbsent(c.epgKey, c) == null) rank[c.epgKey] = i }
     val showings = HashMap<String, Int>()
+    val starting = HashMap<Long, MutableList<String>>()
+    fun again(p: ProgrammeEntity, title: String): Boolean {
+        val others = starting.getOrPut(p.start) { ArrayList() }
+        return others.any { minOf(it.length, title.length) >= 8 && (title.startsWith(it) || it.startsWith(title)) } || !others.add(title)
+    }
     return listings.asSequence().filter { it.stop > now && it.channelKey in best }
         .map { it to plainTitle(it.title) }.filter { (_, title) -> words in " $title" }
         .sortedWith(compareBy({ (p, _) -> if (p.start <= now) 0L else p.start }, { (_, title) -> title != words.trim() }, { (p, _) -> rank[p.channelKey] }))
         .distinctBy { (p, title) -> title to if (p.start <= now) 0L else p.start }
+        .filterNot { (p, title) -> again(p, title) }
         .filter { (_, title) -> showings.merge(title, 1, Int::plus)!! <= if (title == words.trim()) 6 else 3 }
         .take(most).map { (p, _) -> FoundDto(best.getValue(p.channelKey).toDto(), p.title, p.start, p.stop, (p.channelKey to p.start) in reminded) }.toList()
 }
