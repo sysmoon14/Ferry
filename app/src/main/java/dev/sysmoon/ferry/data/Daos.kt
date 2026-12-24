@@ -82,9 +82,9 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE hidden = 0 AND number = :number ORDER BY primaryId IS NOT NULL, favourite DESC LIMIT 1")
     suspend fun byNumber(number: Int): ChannelEntity?
 
-    /** The channel the lists show as [number] (see [shownNumber]). */
-    @Query("SELECT * FROM channels WHERE hidden = 0 AND COALESCE(skyNumber, number, position + 1) = :number ORDER BY skyNumber IS NULL, primaryId IS NOT NULL, number IS NULL, favourite DESC LIMIT 1")
-    suspend fun byShownNumber(number: Int): ChannelEntity?
+    /** The channels the lists show as [number] (see [shownNumber]), the likeliest first. */
+    @Query("SELECT * FROM channels WHERE hidden = 0 AND COALESCE(skyNumber, number, position + 1) = :number ORDER BY skyNumber IS NULL, primaryId IS NOT NULL, number IS NULL, favourite DESC LIMIT 20")
+    suspend fun byShownNumber(number: Int): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE hidden = 0 AND primaryId IS NULL ORDER BY $LIST_ORDER LIMIT 1 OFFSET :offset")
     suspend fun atPosition(offset: Int): ChannelEntity?

@@ -473,7 +473,7 @@ class PlayerController(
         is PlayTarget.Tvg -> db.channels().byTvgId(target.tvgId)
         // The number the lists show: Sky's in the Sky layout (101 = BBC One), else the provider's, else
         // its place. A number no channel shows is nothing, not whatever happens to be that far down.
-        is PlayTarget.Number -> db.channels().byShownNumber(target.number)
+        is PlayTarget.Number -> db.channels().byShownNumber(target.number).firstOrNull()
         is PlayTarget.Name -> db.channels().byName(target.name)
         PlayTarget.Last -> settings.lastChannelId()?.let { db.channels().get(it) }
             ?: db.channels().atPosition(0)
@@ -935,6 +935,19 @@ class PlayerController(
         val ch = _state.value.channel ?: return
         supersede()
         playJob = scope.launch { play(ch, zapScope, notice = notice) }
+    }
+
+    /**
+     * The channel for a number typed on the remote. In the Sky layout that's Sky's number, or one in the list
+     * being watched: the thousands of others have numbers too, which nobody sees, so a mistyped one would
+     * always find something.
+     */
+    suspend fun typed(number: Int): ChannelEntity? {
+        val all = db.channels().byShownNumber(number)
+        val first = all.firstOrNull() ?: return null
+        if (first.skyNumber != null || !settings.skyLayout() || db.channels().skyIds(null).isEmpty()) return first
+        val ids = scopeIds(zapScope).toHashSet()
+        return all.firstOrNull { it.id in ids }
     }
 
     /** The channel [offset] places away in the current zap list (for browsing without tuning). */

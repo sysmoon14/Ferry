@@ -191,7 +191,7 @@ fun PlayerScreen(onBack: () -> Unit) {
         delay(if (digits.length >= 3) 900 else 1_600)
         val n = digits.toInt()
         // Tune in the screen's scope: clearing [digits] restarts (cancels) this effect.
-        scope.launch { if (!player.play(PlayTarget.Number(n))) noChannel = "No channel $n" }
+        scope.launch { player.typed(n)?.let { player.play(PlayTarget.Id(it.id)) } ?: run { noChannel = "No channel $n" } }
         digits = ""
     }
     LaunchedEffect(noChannel) { if (noChannel.isNotEmpty()) { delay(2_000); noChannel = "" } }
