@@ -629,8 +629,9 @@ private fun TimeRuler(grid: GridState, now: Long, comfortable: Boolean, slide: (
             Box(
                 Modifier.fillMaxSize().drawWithCache {
                     val start = grid.windowStart
-                    val pill = PILL_WIDTH.toPx()
                     val l = if (now >= start && now < start + WINDOW_MS) measurer.measure(time.format(Date(now)), style, softWrap = false, maxLines = 1) else null
+                    // Wider for a 12-hour clock.
+                    val pill = maxOf(PILL_WIDTH.toPx(), (l?.size?.width ?: 0) + 14.dp.toPx())
                     onDrawBehind {
                         if (l == null) return@onDrawBehind
                         val x = size.width / WINDOW_MS * (now - start)

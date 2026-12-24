@@ -418,8 +418,10 @@ fun GuideScreen(
                     .focusGroup()
             ) {
                 // Leave room on the right for the clock, and the corner mini player when a stream is playing.
+                // Room for the clock: "10:51", or "10:51 AM".
+                val clock = remember { if (DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(0)).any { it.isLetter() }) 100.dp else 72.dp }
                 Row(
-                    Modifier.fillMaxWidth().height(40.dp).padding(start = 4.dp, bottom = 10.dp, end = 72.dp + if (miniShowing) MINI_CLEARANCE else 0.dp),
+                    Modifier.fillMaxWidth().height(40.dp).padding(start = 4.dp, bottom = 10.dp, end = clock + if (miniShowing) MINI_CLEARANCE else 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
