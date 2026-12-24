@@ -42,7 +42,15 @@ class MediaControls(context: Context, private val player: PlayerController, priv
     }
 
     private fun show(s: Shown?) {
-        if (s == null) { if (made) session.isActive = false; return }
+        if (s == null) {
+            if (made) {
+                // Home Assistant, for one, reads the last state without asking whether it still counts.
+                session.setPlaybackState(Playback.Builder().setState(Playback.STATE_STOPPED, Playback.PLAYBACK_POSITION_UNKNOWN, 0f).build())
+                session.setMetadata(null)
+                session.isActive = false
+            }
+            return
+        }
         made = true
         val state = when (s.state) {
             PlaybackState.PLAYING -> Playback.STATE_PLAYING
