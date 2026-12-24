@@ -482,7 +482,9 @@ app/src/main/assets/web/index.html   config page (no build step)
   `ferry-debug.apk` to the rolling `nightly` release.
 - If a live stream that was playing fails, drops or freezes for 10 s, Ferry first restarts the same stream
   (same quality, same timing — like flicking away and back; up to 3 times a minute). If that doesn't stick
-  it moves through the channel's other streams (each once), then retries from the best one; it only gives up after 3 full rounds in a minute.
+  it moves through the channel's other streams (each once), then retries from the best one; it only gives up after 3 full rounds.
+  If the provider says the account is in use (another TV has it), the other streams on that account are left alone:
+  Ferry asks a few more times over about ten seconds, then says so.
   A stream that has played steadily for 30 s resets the round. HLS streams that fall behind the live
   window jump back to live instead of switching.
 - **Buffering:** Ferry starts a stream after 1.5 s of video, then builds up to 50 s (or 48 MB) of
