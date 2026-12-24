@@ -20,6 +20,11 @@ class FoundTest {
         find("top g", on("bbc1 hd", "Top Gear", 5), on("mystery", "Top Gear", 2), on("dave", "Top Gear", 0), on("dave", "Top Gear", -3)),
     )
 
+    @Test fun theChannelsPeopleKnowComeFirst() {
+        assertEquals(listOf("The News bbc1 hd 0", "News Now dave 0", "News Bulletin mystery 0"), find("news", on("mystery", "News Bulletin", 0), on("dave", "News Now", 0), on("bbc1 hd", "The News", 0)))
+        assertEquals("but not before the very thing", listOf("Friends mystery 0", "Fake Friends bbc1 hd 0"), find("friends", on("bbc1 hd", "Fake Friends", 0), on("mystery", "Friends", 0)))
+    }
+
     @Test fun theSameShowingIsOneResultOnTheUsualChannel() = assertEquals(
         listOf("EastEnders bbc1 hd 3"), find("east", on("bbc1 wales", "EastEnders", 3), on("mystery", "EastEnders", 3), on("bbc1 hd", "EastEnders", 3)),
     )

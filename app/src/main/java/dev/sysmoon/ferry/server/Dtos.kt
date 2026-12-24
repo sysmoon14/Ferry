@@ -147,7 +147,8 @@ internal fun titlePattern(q: String): String = java.text.Normalizer.normalize(q.
     .joinToString("%") { w -> if (w.length > 3 && w.last() in "st") w.dropLast(1) + "%" + w.last() else w }
 
 /**
- * Those of [listings] with a word starting [q], what's on now first and then the soonest. The same
+ * Those of [listings] with a word starting [q]: what's on now, the first channels in the guide
+ * first unless one is called exactly that, and then the soonest. The same
  * programme at the same time on several channels is one result, on the first of [channels] to have
  * it, and one that's on every day doesn't push out the rest.
  */
@@ -159,7 +160,7 @@ internal fun found(q: String, listings: List<ProgrammeEntity>, channels: List<Ch
     val showings = HashMap<String, Int>()
     return listings.asSequence().filter { it.stop > now && it.channelKey in best }
         .map { it to plainTitle(it.title) }.filter { (_, title) -> words in " $title" }
-        .sortedWith(compareBy({ (p, _) -> if (p.start <= now) 0L else p.start }, { (_, title) -> !title.startsWith(words.trim()) }, { (p, _) -> rank[p.channelKey] }))
+        .sortedWith(compareBy({ (p, _) -> if (p.start <= now) 0L else p.start }, { (_, title) -> title != words.trim() }, { (p, _) -> rank[p.channelKey] }))
         .distinctBy { (p, title) -> title to if (p.start <= now) 0L else p.start }
         .filter { (_, title) -> showings.merge(title, 1, Int::plus)!! <= 3 }
         .take(most).map { (p, _) -> FoundDto(best.getValue(p.channelKey).toDto(), p.title, p.start, p.stop, (p.channelKey to p.start) in reminded) }.toList()
