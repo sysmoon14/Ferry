@@ -135,7 +135,19 @@ class FerryService : Service() {
         /** [screen]: Ferry's own screen is opening, and comes first. */
         fun start(context: Context, screen: Boolean = true) {
             forScreen = screen
-            ContextCompat.startForegroundService(context, Intent(context, FerryService::class.java))
+            val service = Intent(context, FerryService::class.java)
+            // A foreground start has ten seconds to say so or Android closes the app, and on a slow
+            // TV the first screen can take all of them. From the screen itself a plain start will
+            // do, with no such limit. From Android 12 the other is the one that's sure to be allowed.
+            if (screen && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                try {
+                    context.startService(service)
+                    return
+                } catch (e: IllegalStateException) {
+                    Logs.i(TAG, "Opened behind something else") // the TV may be asleep
+                }
+            }
+            ContextCompat.startForegroundService(context, service)
         }
     }
 }
