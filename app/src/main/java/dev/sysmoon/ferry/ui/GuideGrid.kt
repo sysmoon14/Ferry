@@ -408,17 +408,9 @@ fun GuideGrid(
     fun shift(to: Long, time: Long) { grid.windowStart = to; grid.time = time }
     fun sideways(by: Int): Boolean {
         val channel = rows.getOrNull(grid.row) ?: return true
-        val p = grid.at(channel)
-        if (p != null) {
-            val next = grid.programmes[channel.epgKey].orEmpty().filter { it.stop > grid.windowStart && it.start < grid.windowEnd }
-                .let { it.getOrNull(it.indexOf(p) + by) }
-            // Stays within the programme's visible part, so up and down go to what's on beside it.
-            if (next != null) { grid.time = maxOf(next.start, grid.windowStart); return true }
-        }
-        val to = grid.windowStart + by * SLOT_MS
-        if (by > 0) {
-            if (to <= lastStart) shift(to, maxOf(p?.start ?: to, to))
-        } else if (to >= firstStart(channel)) shift(to, maxOf(p?.start ?: to, to))
+        val to = guideSideways(grid.programmes[channel.epgKey].orEmpty(), by, grid.time, grid.windowStart, WINDOW_MS, SLOT_MS)
+        if (to.windowStart in firstStart(channel)..lastStart || to.windowStart == grid.windowStart) shift(to.windowStart, to.time)
+        else if (by > 0) Unit
         else onBackToGroups() // as far back as it goes: the group list is that way too
         return true
     }

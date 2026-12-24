@@ -83,3 +83,21 @@ fun guideEvenings(now: Long, until: Long, zone: ZoneId = ZoneId.systemDefault())
         name to at
     }
 }
+
+/** Where the window and the highlight go for a press sideways. */
+class Sideways(val windowStart: Long, val time: Long)
+
+/**
+ * One programme along ([by] 1 or -1) from the one highlighted at [time]. The window follows by one [step]
+ * when that one is off its edge; a programme longer than that (a film) stays highlighted while the
+ * window moves through it.
+ */
+fun guideSideways(row: List<ProgrammeEntity>, by: Int, time: Long, windowStart: Long, window: Long, step: Long): Sideways {
+    val p = programmeAt(row, time, windowStart, windowStart + window)
+    val next = if (p == null) null else row.getOrNull(row.indexOf(p) + by)
+    fun showing(from: Long) = next != null && next.stop > from && next.start < from + window
+    // Stays within the programme's visible part, so up and down go to what's on beside it.
+    if (showing(windowStart)) return Sideways(windowStart, maxOf(next!!.start, windowStart))
+    val to = windowStart + by * step
+    return Sideways(to, maxOf((if (showing(to)) next else p)?.start ?: to, to))
+}

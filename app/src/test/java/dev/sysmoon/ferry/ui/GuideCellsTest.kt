@@ -66,4 +66,15 @@ class GuideCellsTest {
         assertEquals("already evening", listOf("Tomorrow evening"), guideEvenings(at(24, 21), at(26, 2), zone).map { it.first })
         assertEquals(emptyList<String>(), guideEvenings(at(24, 14), at(24, 18), zone).map { it.first })
     }
+
+    @Test fun `one press sideways is one programme`() {
+        val r = row(30, 30, 60, 180, 30)
+        fun press(by: Int, time: Int, start: Int) = guideSideways(r, by, time * min, start * min, 120 * min, 30 * min).let { (it.windowStart / min).toInt() to (it.time / min).toInt() }
+        assertEquals("next to it", 30 to 60, press(1, 45, 30))
+        assertEquals("off the left edge: the window moves, and so does the highlight", 0 to 0, press(-1, 45, 30))
+        assertEquals("off the right edge", 30 to 120, press(1, 70, 0))
+        assertEquals("through a film, half an hour at a time", 150 to 150, press(1, 130, 120))
+        assertEquals("until its end", 210 to 300, press(1, 200, 180))
+        assertEquals("no listings: the window just moves", 30 to 30, guideSideways(emptyList(), 1, 0, 0, 120 * min, 30 * min).let { (it.windowStart / min).toInt() to (it.time / min).toInt() })
+    }
 }
