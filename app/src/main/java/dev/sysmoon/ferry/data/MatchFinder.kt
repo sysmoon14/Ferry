@@ -3,6 +3,8 @@ package dev.sysmoon.ferry.data
 import dev.sysmoon.ferry.Logs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -148,23 +150,18 @@ class MatchFinder(
     /** The channel list alone. */
     private suspend fun namesPass(f: Fixture, rows: Rows, sides: TeamNames.Sides, sameSlot: Int, found: Found) {
         val list = rows.list
-        val norm = rows.names
         val c = f.competition
         val koDate = java.time.Instant.ofEpochMilli(f.kickoff).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-        val words = c.channelWords.map { " $it " }
-        val dedicated = ArrayList<Int>()
-        for ((i, ch) in list.withIndex()) {
-            if (i % 1_000 == 0) currentCoroutineContext().ensureActive()
-            val text = norm[i]
-            if (words.any { text.contains(it) }) dedicated += i
-            nameScore(f, ch, text, sides, koDate)?.let { (score, reason) -> found.add(ch, score, reason) }
+        for (i in rows.having(sides.words)) {
+            nameScore(f, list[i], rows.name(i), sides, koDate)?.let { (score, reason) -> found.add(list[i], score, reason) }
         }
+        currentCoroutineContext().ensureActive()
         // Channels dedicated to the competition ("SuperSport Premier League", "Hub Premier 1",
         // "V Sport Premier League", "Optus Sport"): rights holders that show one match at a time,
         // so when this is the only game on they're almost certainly showing it, even with no guide.
-        for (i in dedicated) {
+        for (i in rows.having(c.channelWords.map { " $it " })) {
             val ch = list[i]
-            val name = norm[i]
+            val name = rows.name(i)
             if (ch.id in found) continue
             if (name.contains(" premier sports ")) continue // a broadcaster, not the league
             if (TeamNames.otherSportNorm(name, c) || TeamNames.notFirstTeam(name, c) || TeamNames.otherLeague(name, c)) continue
@@ -183,14 +180,13 @@ class MatchFinder(
         for (b in f.broadcasts) {
             val key = TeamNames.normalise(b).trim()
             if (key.length < 3) continue
-            val padded = " $key "
             // The network itself ("USA Network", "NBC HD", "Peacock 1"), not everything with its name in.
-            val hits = list.indices.filter { norm[it].contains(padded) }
+            val hits = rows.having(listOf(" $key "))
             hits.asSequence().filter { TeamNames.isNetwork(list[it].name, key) }.take(4).forEach { found.add(list[it], 55, "Listed broadcaster: $b") }
             // Streaming services as numbered event channels ("Peacock | Event 1"): the match is on
             // one of the first few.
-            hits.filter { TeamNames.isEventChannelOfNorm(norm[it], key) }
-                .sortedBy { TeamNames.feedNumber(norm[it]) ?: 99 }.take(3)
+            hits.filter { TeamNames.isEventChannelOfNorm(rows.name(it), key) }
+                .sortedBy { TeamNames.feedNumber(rows.name(it)) ?: 99 }.take(3)
                 .forEach { found.add(list[it], 46, "Listed broadcaster: $b (event channel)") }
         }
     }
@@ -218,7 +214,29 @@ class MatchFinder(
     }
 
     /** Every primary channel, with its normalised name and by guide key. */
-    private class Rows(val at: Long, val list: List<ChannelEntity>, val names: List<String>) {
+    internal class Rows(val at: Long, val list: List<ChannelEntity>) {
+        // The names are one long text, a line each: going through that is many times quicker than through 20k short ones.
+        private val starts = IntArray(list.size + 1)
+        private val text = buildString(list.size * 28) {
+            list.forEachIndexed { i, ch -> starts[i] = length; append(TeamNames.normalise(ch.name)).append('\n') }
+            starts[list.size] = length
+        }
+        fun name(i: Int): String = text.substring(starts[i], starts[i + 1] - 1)
+
+        /** The rows with any of [words] in their name, in order. */
+        fun having(words: List<String>): List<Int> {
+            val hits = java.util.TreeSet<Int>()
+            for (w in words) {
+                var at = text.indexOf(w)
+                while (at >= 0) {
+                    val i = starts.binarySearch(at).let { if (it >= 0) it else -it - 2 }
+                    hits += i
+                    at = text.indexOf(w, starts[i + 1])
+                }
+            }
+            return hits.toList()
+        }
+
         val byKey: Map<String, List<ChannelEntity>> by lazy { list.groupBy { it.epgKey } }
     }
     private val rowsLock = Mutex()
@@ -239,21 +257,28 @@ class MatchFinder(
     private suspend fun rows(): Rows = rowsLock.withLock {
         rowsCache?.takeIf { System.currentTimeMillis() - it.at < ROWS_CACHE_MS } ?: withContext(Dispatchers.IO) {
             val list = db.channels().allPrimaries()
-            Rows(System.currentTimeMillis(), list, list.map { TeamNames.normalise(it.name) }).also { rowsCache = it }
+            Rows(System.currentTimeMillis(), list).also { rowsCache = it }
         }
     }
 
-    /** Sky's schedule for a day, kept a quarter of an hour: going down a day's matches asks once. */
-    private class SkyDay(val at: Long, val sids: Set<String>, val events: Map<String, List<SkyLineup.SkyEvent>>)
+    /** Sky's schedule for a day, kept a quarter of an hour: going down a day's matches asks once, and then only for channels it hasn't had. */
+    private class SkyDay(val at: Long, val events: Map<String, List<SkyLineup.SkyEvent>>)
     private val skyDays = HashMap<java.time.LocalDate, SkyDay>()
     private val skyLock = Mutex()
 
     private suspend fun skyDay(day: java.time.LocalDate, sids: Set<String>): Map<String, List<SkyLineup.SkyEvent>> = skyLock.withLock {
         val now = System.currentTimeMillis()
         skyDays.values.removeAll { now - it.at >= SKY_CACHE_MS }
-        skyDays[day]?.takeIf { it.sids == sids }?.events ?: withContext(Dispatchers.IO) { sky.schedules(sids.toList(), day) }
-            // An empty answer is a failed one: Sky always has something on.
-            .also { if (it.isNotEmpty()) skyDays[day] = SkyDay(now, sids, it) else error("no answer from Sky's guide") }
+        val had = skyDays[day]
+        val wanted = sids - had?.events?.keys.orEmpty()
+        if (had != null && wanted.isEmpty()) return@withLock had.events
+        val new = withContext(Dispatchers.IO) { wanted.chunked(20).map { async { sky.schedules(it, day) } }.awaitAll() }
+        // An empty answer is a failed one: Sky always has something on.
+        if (had == null && new.all { it.isEmpty() }) error("no answer from Sky's guide")
+        val events = had?.events.orEmpty() + new.flatMap { it.entries }.associate { it.key to it.value } +
+            // One that Sky has nothing for isn't asked about again, unless its whole batch failed.
+            wanted.chunked(20).zip(new).filter { it.second.isNotEmpty() }.flatMap { (asked, got) -> asked - got.keys }.associateWith { emptyList() }
+        events.also { skyDays[day] = SkyDay(had?.at ?: now, it) }
     }
 
     /**
@@ -267,7 +292,8 @@ class MatchFinder(
         if (day > java.time.LocalDate.now(LONDON).plusDays(7)) { Logs.i(TAG, "Sky pass: $day is beyond Sky's guide"); return }
         val lineup = withContext(Dispatchers.IO) { sky.channels(settings.skyRegion()) }
         // The cups and internationals are as likely to be on BBC One or ITV1 as on a sports channel.
-        val sportsSids = lineup.filter { (it.genre == 7 || FREE_TO_AIR.containsMatchIn(it.title)) && it.sid.isNotBlank() }.associate { it.number to it.sid }
+        val free = !f.competition.payTv
+        val sportsSids = lineup.filter { (it.genre == 7 || free && FREE_TO_AIR.containsMatchIn(it.title)) && it.sid.isNotBlank() }.associate { it.number to it.sid }
         val bySid = HashMap<String, MutableList<ChannelEntity>>()
         for (ch in rows.list) ch.skyNumber?.let { sportsSids[it] }?.let { bySid.getOrPut(it) { ArrayList() } += ch }
         if (bySid.isEmpty()) { Logs.i(TAG, "Sky pass: no Sky-matched sports channels"); return }
@@ -275,8 +301,8 @@ class MatchFinder(
         val time = SimpleDateFormat("HH:mm", Locale.getDefault())
         var hits = 0
         val near = mutableListOf<String>()
-        for ((sid, events) in schedules) {
-            val channels = bySid[sid] ?: continue
+        for ((sid, channels) in bySid) {
+            val events = schedules[sid] ?: continue
             for (e in events) {
                 val stop = if (e.durationMs > 0) e.start + e.durationMs else e.start + 2 * 3_600_000L
                 // On air twenty minutes after kick-off.
@@ -295,7 +321,7 @@ class MatchFinder(
                 channels.forEach { found.add(it, score, label) }
             }
         }
-        Logs.i(TAG, "Sky pass: ${bySid.size} sports channels, ${schedules.values.sumOf { it.size }} listings on $day, $hits hits; around kick-off: ${near.joinToString(" | ")}")
+        Logs.i(TAG, "Sky pass: ${bySid.size} sports channels, ${bySid.keys.sumOf { schedules[it].orEmpty().size }} listings on $day, $hits hits; around kick-off: ${near.joinToString(" | ")}")
     }
 
     private fun groupOf(ch: ChannelEntity, reason: String): StreamCandidate.Group = when {

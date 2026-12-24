@@ -136,4 +136,14 @@ class MatchLookupTest {
         assertEquals(Competition.entries.size, Competition.entries.map { it.espn }.toSet().size)
         assertEquals(Competition.entries.size, Competition.entries.map { it.label }.toSet().size)
     }
+
+    @Test fun lookingThroughAllTheNamesAtOnceMissesNothing() {
+        val names = listOf("UK: Sky Sports Main Event", "Hull City", "", "|| Liverpool ||", "LIVERPOOL v Hull", "Kingston upon Hull", "Hull", "Bundesliga 1", "Dynamo Ky\u00efv \u26bd", "Liverpool Liverpool", "Hullabaloo", "Sky Sports Premier League")
+        val list = (names + List(300) { "Channel $it" } + names).mapIndexed { i, n -> ChannelEntity(id = "$i", sourceId = 1, name = n, tvgId = null, logo = null, groupTitle = null, streamUrl = "", position = i, number = null) }
+        val rows = MatchFinder.Rows(0, list)
+        list.forEachIndexed { i, ch -> assertEquals(TeamNames.normalise(ch.name), rows.name(i)) }
+        for (words in listOf(listOf(" hull "), listOf(" liverpool ", " hull city ", " hull "), listOf(" premier league ", " sky sports "), listOf(" nobody "), listOf(" channel 299 "), emptyList()))
+            assertEquals("$words", list.indices.filter { i -> words.any { TeamNames.normalise(list[i].name).contains(it) } }, rows.having(words))
+        assertEquals(emptyList<Int>(), MatchFinder.Rows(0, emptyList()).having(listOf(" hull ")))
+    }
 }

@@ -222,6 +222,8 @@ object TeamNames {
         }
         private val home = Side(home)
         private val away = Side(away)
+        /** A text with none of these names neither side. */
+        val words: List<String> = this.home.run { sure + loose } + this.away.run { sure + loose }
 
         /** Which of the two [text] (normalised) names: [NONE], [HOME], [AWAY] or [BOTH]. [competition] is only asked when it matters. */
         inline fun named(text: String, competition: () -> Boolean): Int {

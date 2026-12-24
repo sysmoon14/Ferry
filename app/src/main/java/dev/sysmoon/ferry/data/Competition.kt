@@ -21,9 +21,11 @@ enum class Competition(
     val international: Boolean = false,
     /** On unless the user turns it off. */
     val default: Boolean = false,
+    /** Never on the BBC, ITV or anything else that comes without a subscription. */
+    val payTv: Boolean = false,
 ) {
     PREMIER_LEAGUE("eng.1", "Premier League", "PL", Area.ENGLAND, listOf("premier league", "english premier", "epl"),
-        listOf("premier league", "premier football", "hub premier", "optus sport", "epl"), default = true),
+        listOf("premier league", "premier football", "hub premier", "optus sport", "epl"), default = true, payTv = true),
     CHAMPIONSHIP("eng.2", "Championship", "Champ", Area.ENGLAND, listOf("efl championship", "sky bet championship", "championship football"),
         vague = listOf("championship", "efl"), not = "scottish|world|european|tour|pga|women s championship"),
     LEAGUE_ONE("eng.3", "League One", "L One", Area.ENGLAND, listOf("efl league one", "sky bet league one", "league one football"),
@@ -46,9 +48,9 @@ enum class Competition(
     CHAMPIONS_LEAGUE("uefa.champions", "Champions League", "UCL", Area.EUROPE, listOf(
         "champions league", "uefa champions", "ucl", "liga de campeones", "ligue des champions",
         "liga dos campeoes", "champions league uefa", "lega dei campioni", "liga mistrzow", "sampiyonlar ligi",
-    ), listOf("champions league", "uefa champions"), not = "afc|caf|ofc|asian|african|concacaf|arab|oceania|youth", default = true),
-    EUROPA_LEAGUE("uefa.europa", "Europa League", "UEL", Area.EUROPE, listOf("europa league", "uefa europa", "uel", "liga europy", "liga europa"), listOf("europa league")),
-    CONFERENCE_LEAGUE("uefa.europa.conf", "Conference League", "UECL", Area.EUROPE, listOf("conference league", "uefa conference", "uecl", "liga konferencji"), listOf("conference league")),
+    ), listOf("champions league", "uefa champions"), not = "afc|caf|ofc|asian|african|concacaf|arab|oceania|youth", default = true, payTv = true),
+    EUROPA_LEAGUE("uefa.europa", "Europa League", "UEL", Area.EUROPE, listOf("europa league", "uefa europa", "uel", "liga europy", "liga europa"), listOf("europa league"), payTv = true),
+    CONFERENCE_LEAGUE("uefa.europa.conf", "Conference League", "UECL", Area.EUROPE, listOf("conference league", "uefa conference", "uecl", "liga konferencji"), listOf("conference league"), payTv = true),
     WOMENS_CHAMPIONS_LEAGUE("uefa.wchampions", "Women's Champions League", "UWCL", Area.EUROPE,
         listOf("women s champions league", "womens champions league", "uwcl", "uefa women s champions", "champions league women"), women = true),
 
