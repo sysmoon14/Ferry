@@ -297,6 +297,25 @@ interface ProgrammeDao {
     @Query("SELECT * FROM programmes WHERE stop >= :until AND stop < :stopBefore AND start <= :from")
     suspend fun spanning(from: Long, until: Long, stopBefore: Long): List<ProgrammeEntity>
 
-    @Query("SELECT * FROM programmes WHERE title LIKE '%' || :q || '%' AND stop > :from ORDER BY start LIMIT :limit")
-    suspend fun search(q: String, from: Long, limit: Int): List<ProgrammeEntity>
+    /**
+     * What's on now, then what's coming up soonest, on channels that are shown. [q] has its LIKE
+     * wildcards escaped (see likeText). The "+" keeps SQLite off the stop index: most of the guide is
+     * still to come, and going through it by index and back to the table took nine times as long
+     * as reading it straight through.
+     */
+    @Query(
+        """SELECT * FROM programmes WHERE title LIKE '%' || :q || '%' ESCAPE '\' AND +stop > :now
+           AND channelKey IN (SELECT COALESCE(tvgId, name) FROM channels WHERE hidden = 0 AND primaryId IS NULL)
+           ORDER BY start LIMIT :limit"""
+    )
+    suspend fun search(q: String, now: Long, limit: Int): List<ProgrammeEntity>
+
+    /** What has been on since [from], latest first, on shown channels that keep catch-up. */
+    @Query(
+        """SELECT * FROM programmes WHERE title LIKE '%' || :q || '%' ESCAPE '\' AND +stop <= :now AND start > :from
+           AND channelKey IN (SELECT COALESCE(tvgId, name) FROM channels
+                              WHERE hidden = 0 AND primaryId IS NULL AND (catchupDays > 0 OR rowCatchupDays > 0))
+           ORDER BY start DESC LIMIT :limit"""
+    )
+    suspend fun searchPast(q: String, from: Long, now: Long, limit: Int): List<ProgrammeEntity>
 }
