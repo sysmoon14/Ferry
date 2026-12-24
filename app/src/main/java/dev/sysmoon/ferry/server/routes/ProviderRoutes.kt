@@ -4,9 +4,9 @@ import dev.sysmoon.ferry.data.ProviderList
 import dev.sysmoon.ferry.player.PlayTarget
 import dev.sysmoon.ferry.server.ApiContext
 import dev.sysmoon.ferry.server.ErrorDto
-import dev.sysmoon.ferry.server.OkDto
 import dev.sysmoon.ferry.server.ProviderCategoryDto
 import dev.sysmoon.ferry.server.ProviderPlayRequest
+import dev.sysmoon.ferry.server.respondTo
 import dev.sysmoon.ferry.server.toDto
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
@@ -41,8 +41,7 @@ internal fun Route.providerRoutes(api: ApiContext) {
         post("/provider/play") {
             val id = call.receive<ProviderPlayRequest>().id
             if (g.db.channels().get(id) == null) return@post call.respond(HttpStatusCode.NotFound, ErrorDto("No such stream"))
-            g.commands.play(PlayTarget.Id(id, exact = true))
-            call.respond(OkDto())
+            call.respondTo(g.commands.play(PlayTarget.Id(id, exact = true)))
         }
     }
 }

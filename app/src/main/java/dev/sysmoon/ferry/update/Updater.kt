@@ -82,6 +82,7 @@ class Updater(
 
     fun check() {
         scope.launch {
+            dev.sysmoon.ferry.FerryService.awaitStartUp() // the first screen comes first
             lock.withLock {
                 val busy = _state.value is UpdateState.Downloading || _state.value is UpdateState.Installing
                 if (busy) return@withLock

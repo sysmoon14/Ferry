@@ -49,13 +49,11 @@ internal fun Route.playbackRoutes(api: ApiContext) {
             if (g.player.resolve(target) == null) {
                 call.respond(HttpStatusCode.NotFound, ErrorDto("No matching channel"))
             } else {
-                g.commands.play(target)
-                call.respond(OkDto())
+                call.respondTo(g.commands.play(target))
             }
         }
         post("/key") {
-            val ok = g.commands.key(call.receive<KeyRequest>().key)
-            call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.BadRequest, OkDto(ok))
+            call.respondTo(g.commands.key(call.receive<KeyRequest>().key))
         }
     }
 }

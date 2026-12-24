@@ -168,6 +168,7 @@ fun PlayerScreen(onBack: () -> Unit) {
         while (state.catchup) { value = player.catchupPosition(); delay(500) }
         value = null
     }
+    val skippingTo by player.skippingTo.collectAsState()
     LaunchedEffect(Unit) { focus.requestFocus() }
     // The controls are real buttons: focus moves onto them while they show and back to the
     // screen when they go, so left/right and OK are the focus system's and TalkBack can read them.
@@ -386,7 +387,7 @@ fun PlayerScreen(onBack: () -> Unit) {
                 isCurrent = isCurrent,
                 watchingSelected = watchingSelected,
                 catchup = state.catchup,
-                catchupPos = catchupPos,
+                catchupPos = skippingTo ?: catchupPos,
                 buffering = isCurrent && (zapping != null || state.state == PlaybackState.BUFFERING),
                 looking = looking,
                 paused = isCurrent && state.state == PlaybackState.PAUSED,

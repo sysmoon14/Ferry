@@ -54,6 +54,13 @@ internal fun Route.footballRoutes(api: ApiContext) {
                 }) }
             })
         }
+        // The clubs in the chosen competitions, for picking My teams.
+        get("/football/teams") {
+            val teams = dev.sysmoon.ferry.data.Competition.enabled(g.settings.competitions()).flatMap {
+                runCatching { g.football.teams(it) }.getOrDefault(emptyList())
+            }
+            call.respond(teams.distinctBy { it.id }.sortedBy { it.name }.map { TeamDto(it.id, it.name, it.logo) })
+        }
         // Slow on big playlists: computed in the background; poll until it's ready.
         get("/football/candidates") {
             val id = call.request.queryParameters["event"].orEmpty()

@@ -1,5 +1,6 @@
 package dev.sysmoon.ferry.server
 
+import dev.sysmoon.ferry.GuideWork
 import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.displayName
 import dev.sysmoon.ferry.data.archiveDays
@@ -11,6 +12,8 @@ import dev.sysmoon.ferry.data.StreamQuality
 import dev.sysmoon.ferry.data.SourceEntity
 import dev.sysmoon.ferry.data.SourceType
 import dev.sysmoon.ferry.data.epgKey
+import dev.sysmoon.ferry.mqtt.MqttStatus
+import dev.sysmoon.ferry.needsLogin
 import dev.sysmoon.ferry.player.NowPlaying
 import kotlinx.serialization.Serializable
 
@@ -35,10 +38,19 @@ data class SourceDto(
     val lastRefreshed: Long,
     val lastError: String?,
     val channelCount: Int,
+    /** Being downloaded, or next in line. */
+    val refreshing: Boolean = false,
+    /** To be downloaded once nothing is playing. */
+    val waiting: Boolean = false,
+    /** Came from a backup without passwords: it can't load until its link or login is entered. */
+    val needsLogin: Boolean = false,
 )
 
-fun SourceEntity.toDto() = SourceDto(
+fun SourceEntity.toDto(work: GuideWork? = null) = SourceDto(
     id, name, type, url, username, !password.isNullOrEmpty(), epgUrl, refreshHours, lastRefreshed, lastError, channelCount,
+    refreshing = work != null && id in work.underway().sources,
+    waiting = work != null && id in work.waiting().sources,
+    needsLogin = needsLogin,
 )
 
 @Serializable
@@ -120,6 +132,9 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
 /** Turns the reminder for the programme starting at [start] on or off. */
 @Serializable data class ReminderInput(val channelId: String, val start: Long, val on: Boolean = true)
 
+/** Cancels a reminder exactly as [ReminderDto] lists it, whether or not its programme is still in the guide. */
+@Serializable data class ReminderCancel(val channelId: String, val start: Long, val fixtureId: String? = null)
+
 @Serializable data class OptionsDto(
     val mergeDuplicates: Boolean,
     val resumeLastChannel: Boolean = true,
@@ -131,7 +146,16 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
     /** Competitions on the Sports screen (names from [allCompetitions]). */
     val competitions: List<String> = emptyList(),
     val allCompetitions: List<CompetitionDto> = emptyList(),
+    /** The clubs on My teams (ESPN ids, as /football/teams lists them). */
+    val myTeams: List<String> = emptyList(),
+    /** Bigger rows in the TV guide. */
+    val guideComfortable: Boolean = false,
+    /** Listings are due to be filled in once nothing is playing, or are being filled in now. */
+    val guideWaiting: Boolean = false,
+    val guideWorking: Boolean = false,
 )
+/** A club in one of the chosen competitions. */
+@Serializable data class TeamDto(val id: String, val name: String, val logo: String?)
 @Serializable data class CompetitionDto(val name: String, val label: String)
 @Serializable data class GuideGapsDto(val missing: Int, val fromSky: Int, val fromBackup: Int, val errors: List<String>, val at: Long, val fromSportsGuides: Int = 0)
 /** Partial update: only the fields sent are changed. */
@@ -142,6 +166,8 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
     val sportsGuides: Boolean? = null,
     val idleStopHours: Int? = null,
     val competitions: List<String>? = null,
+    val myTeams: List<String>? = null,
+    val guideComfortable: Boolean? = null,
 )
 
 @Serializable data class SkyRegionDto(val id: Int, val name: String)
@@ -156,6 +182,9 @@ internal fun Reminder.toDto() = ReminderDto(channelId, channelName, title, start
     val unmatched: List<SkyChannelDto>,
     val error: String?,
     val notes: List<SkyNoteDto> = emptyList(),
+    /** The layout is to be worked out again once nothing is playing, or is being worked out now. */
+    val waiting: Boolean = false,
+    val working: Boolean = false,
 )
 @Serializable data class SkyNoteDto(val number: Int, val title: String, val channel: String, val how: String)
 @Serializable data class SkyOverrideInput(val number: Int, val channelId: String? = null)
@@ -178,9 +207,16 @@ data class MqttDto(
     val discoveryPrefix: String,
     val baseTopic: String,
     val tls: Boolean = false,
+    /** Whether Ferry is connected to the broker now, since when, and why not if it isn't. */
+    val connected: Boolean = false,
+    val since: Long = 0,
+    val lastError: String? = null,
 )
 
-fun MqttConfig.toDto() = MqttDto(enabled, host, port, username, password.isNotEmpty(), discoveryPrefix, baseTopic, tls)
+fun MqttConfig.toDto(status: MqttStatus? = null) = MqttDto(
+    enabled, host, port, username, password.isNotEmpty(), discoveryPrefix, baseTopic, tls,
+    connected = status?.connected == true, since = status?.since ?: 0, lastError = status?.error,
+)
 
 @Serializable
 data class MqttInput(
@@ -194,6 +230,10 @@ data class MqttInput(
     val baseTopic: String = "ferry",
     val tls: Boolean = false,
 )
+
+/** Ferry's version and what the updater is doing: [state] is idle, checking, latest, available, downloading, installing or failed. */
+@Serializable data class UpdateDto(val installed: String, val latest: String?, val newer: Boolean, val state: String, val percent: Int = 0, val error: String? = null)
+@Serializable data class UpdateRequest(val install: Boolean = false)
 
 @Serializable data class TestResult(val ok: Boolean, val message: String)
 
@@ -224,6 +264,8 @@ data class StatusDto(
     val hdr: Boolean = false,
     /** What the player reports about the stream (null when nothing is playing). */
     val playback: PlaybackDto? = null,
+    /** False when Ferry isn't on screen and Android won't let it open itself, so Play can't work. */
+    val canOpen: Boolean = true,
 )
 
 @Serializable
@@ -244,7 +286,7 @@ fun dev.sysmoon.ferry.player.PlayerStats.toDto() = PlaybackDto(
     resolution, frameRate, bitrate, videoCodec, audioCodec, audioChannels, decoder, droppedFrames, bufferedMs, tunnelled,
 )
 
-fun NowPlaying.toStatus(deviceName: String, stats: dev.sysmoon.ferry.player.PlayerStats? = null) = StatusDto(
+fun NowPlaying.toStatus(deviceName: String, stats: dev.sysmoon.ferry.player.PlayerStats? = null, canOpen: Boolean = true) = StatusDto(
     deviceName = deviceName,
     state = state.name.lowercase(),
     channel = channel?.toDto(),
@@ -259,6 +301,7 @@ fun NowPlaying.toStatus(deviceName: String, stats: dev.sysmoon.ferry.player.Play
     streams = streamCount,
     hdr = hdr,
     playback = if (channel != null) stats?.toDto() else null,
+    canOpen = canOpen,
 )
 
 @Serializable data class BbcRegionDto(val id: String, val label: String)

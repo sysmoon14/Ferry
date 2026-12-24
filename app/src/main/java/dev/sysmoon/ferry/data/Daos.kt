@@ -36,6 +36,9 @@ data class SkyCandidateRow(
 
 data class GuideRow(val epgKey: String, val name: String, val tvgId: String?, val skyNumber: Int?)
 
+/** A channel that carries a guide, for the guide search. */
+data class CarrierRow(val epgKey: String, val name: String, val groupTitle: String?, val hidden: Boolean)
+
 data class KeyDays(val epgKey: String, val days: Int)
 
 data class GroupSummary(val name: String, val count: Int)
@@ -43,7 +46,7 @@ data class GroupSummary(val name: String, val count: Int)
 data class PlaylistOrderRow(val id: String, val groupTitle: String?)
 
 data class UserPrefRow(
-    val sourceId: Long, val name: String, val tvgId: String?, val groupTitle: String?, val streamUrl: String,
+    val id: String, val sourceId: Long, val name: String, val tvgId: String?, val groupTitle: String?, val streamUrl: String,
     val favourite: Boolean, val hidden: Boolean, val sortOrder: Int,
 )
 
@@ -143,7 +146,7 @@ interface ChannelDao {
     suspend fun prefsForSource(sourceId: Long): List<ChannelPrefs>
 
     @Query(
-        """SELECT sourceId, name, tvgId, groupTitle, streamUrl, favourite, hidden, sortOrder FROM channels
+        """SELECT id, sourceId, name, tvgId, groupTitle, streamUrl, favourite, hidden, sortOrder FROM channels
            WHERE favourite = 1 OR hidden = 1 OR sortOrder != 2147483647"""
     )
     suspend fun userPrefs(): List<UserPrefRow>
@@ -260,6 +263,13 @@ interface ChannelDao {
 
     @Query("UPDATE channels SET sortOrder = :order WHERE id = :id")
     suspend fun setSortOrder(id: String, order: Int)
+
+    /** Every row in the lists (hidden ones too) that carries one of [keys]' guides. Callers chunk [keys]: they are bound twice. */
+    @Query(
+        """SELECT COALESCE(tvgId, name) AS epgKey, name, groupTitle, hidden FROM channels
+           WHERE primaryId IS NULL AND (tvgId IN (:keys) OR (tvgId IS NULL AND name IN (:keys)))"""
+    )
+    suspend fun carrying(keys: List<String>): List<CarrierRow>
 }
 
 @Dao
@@ -326,4 +336,14 @@ interface ProgrammeDao {
            ORDER BY start DESC LIMIT :limit"""
     )
     suspend fun searchPast(q: String, from: Long, now: Long, limit: Int): List<ProgrammeEntity>
+
+    /**
+     * Programmes on at some point in [from]…[until] whose title or description matches [like] (made by
+     * likePattern). Bounded by [stopBefore] for the same reason as [spanning].
+     */
+    @Query(
+        """SELECT * FROM programmes WHERE stop >= :from AND stop < :stopBefore AND start <= :until
+           AND (title LIKE :like ESCAPE '!' OR description LIKE :like ESCAPE '!') ORDER BY start LIMIT :limit"""
+    )
+    suspend fun mentioning(like: String, from: Long, until: Long, stopBefore: Long, limit: Int): List<ProgrammeEntity>
 }

@@ -6,6 +6,8 @@ import dev.sysmoon.ferry.data.Settings
 import dev.sysmoon.ferry.data.SourceType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -60,6 +62,40 @@ class ApiHelpersTest {
         val results = BackgroundResults(CoroutineScope(Dispatchers.Default))
         val value = await(results, "k") { error("guide database is busy") }
         assertEquals(JsonPrimitive("guide database is busy"), value.jsonObject["error"])
+    }
+
+    // ---- Answers kept until something changes (the shortlist for /popular/now)
+
+    @Test
+    fun anAnswerIsWorkedOutOnceUntilItIsForgotten() = runBlocking {
+        val runs = AtomicInteger()
+        val kept = Kept { delay(20); runs.incrementAndGet() }
+        assertEquals(listOf(1, 1, 1), List(3) { async(Dispatchers.Default) { kept.get() } }.awaitAll())
+        kept.forget()
+        assertEquals(2, kept.get())
+        assertEquals(2, kept.get())
+    }
+
+    @Test
+    fun anAnswerOutOfDateBeforeItIsReadyIsNotKept() = runBlocking {
+        val runs = AtomicInteger()
+        val kept = Kept { runs.incrementAndGet().also { delay(200) } }
+        val first = async(Dispatchers.Default) { kept.get() }
+        delay(80)
+        kept.forget() // the channels changed while they were being read
+        assertEquals(1, first.await())
+        assertEquals(2, kept.get())
+    }
+
+    // ---- Guide search
+
+    @Test
+    fun searchTextBecomesAPatternThatFindsItAnywhere() {
+        assertEquals("%match of the day%", likePattern("match of the day"))
+        assertEquals("%100!% !_ !!%", likePattern("100% _ !"))
+        // SQLite only ignores case for plain letters, so others match anything and are checked afterwards.
+        assertEquals("%_lite caf_%", likePattern("élite café"))
+        assertEquals("%%", likePattern(""))
     }
 
     // ---- Source validation

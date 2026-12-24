@@ -49,4 +49,16 @@ class RulesTest {
         assertFalse("still filling up", carryOnFromArchive(45_000, loading = true))
         assertTrue(carryOnFromArchive(10 * min, loading = false))
     }
+
+    @Test fun `every skip in a recording gets somewhere`() {
+        fun skip(from: Long, to: Long, aired: Long = 600 * min, whole: Boolean = true) = skipTo(from, to, 60 * min, aired, whole)
+        assertEquals("not back to the start of the same minute", Skip.To(min), skip(5_000, 35_000))
+        assertEquals(Skip.To(9 * min), skip(9 * min + 40_000, 9 * min + 10_000))
+        assertEquals("several presses at once", Skip.To(30 * min), skip(min, 29 * min + 30_000))
+        assertEquals("one that can jump goes where it was told", Skip.To(35_000), skip(5_000, 35_000, whole = false))
+        assertEquals(Skip.To(0), skip(20_000, -10_000))
+        assertEquals("past the end", Skip.Next, skip(59 * min, 59 * min + 30_000))
+        assertEquals("the end of one still on", Skip.Live, skip(20 * min, 20 * min + 30_000, aired = 21 * min))
+        assertEquals("back is always possible", Skip.To(59 * min), skip(59 * min + 50_000, 59 * min + 20_000))
+    }
 }

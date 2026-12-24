@@ -10,16 +10,19 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import dev.sysmoon.ferry.Logs
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.sysmoon.ferry.net.NsdAdvertiser
+import dev.sysmoon.ferry.server.Backup
 import dev.sysmoon.ferry.server.ConfigServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Keeps the config server, MQTT bridge and playlist refresh alive while the TV is on,
@@ -28,6 +31,7 @@ import kotlinx.coroutines.launch
 class FerryService : Service() {
     private lateinit var server: ConfigServer
     private lateinit var nsd: NsdAdvertiser
+    private var startJob: Job? = null
     private var refreshJob: Job? = null
     private var syncJob: Job? = null
     private var harbourJob: Job? = null
@@ -38,29 +42,27 @@ class FerryService : Service() {
         val g = graph
         server = ConfigServer(g)
         nsd = NsdAdvertiser(this)
-        // Off the main thread: starting the web server and reading settings here used to hold up
-        // Ferry's first screen by a couple of seconds.
-        g.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        startJob = g.scope.launch(Dispatchers.IO) {
             g.settings.claimDevice() // before anything reads the device identity
-            runCatching { server.start(PORT) }.onFailure { Logs.w(TAG, "Config server failed to start", it) }
             g.settings.pin() // make sure a pairing PIN exists before anyone opens Settings
+            runCatching { Backup.seedAgain(g) }.onFailure { Logs.w(TAG, "Couldn't read imported favourites", it) }
+            // The web server and MQTT are half of Ferry's code and take seconds to load on a TV.
+            // Behind the first screen they made it wait, so they start once it has been drawn.
+            if (forScreen) {
+                withTimeoutOrNull(FIRST_FRAME_MAX_MS) { firstFrame.await() }
+                delay(SETTLE_MS)
+            }
+            startedUp.complete(Unit)
+            runCatching { server.start(PORT) }.onFailure { Logs.w(TAG, "Config server failed to start", it) }
             g.mqtt.start()
             nsd.register(g.settings.deviceName(), PORT, g.settings.deviceId())
         }
         refreshJob = g.scope.launch {
             delay(20_000) // a due refresh (thousands of channels) shouldn't compete with start-up
-            var heldSince = 0L
             while (isActive) {
-                // Reloading 10k channels and several guides is minutes of CPU and I/O: not while
-                // someone is watching. Wait for playback to stop, for at most two hours.
-                val playing = g.player.state.value.state == dev.sysmoon.ferry.player.PlaybackState.PLAYING
-                if (playing && (heldSince == 0L || System.currentTimeMillis() - heldSince < 2 * 3_600_000L)) {
-                    if (heldSince == 0L) heldSince = System.currentTimeMillis()
-                    delay(5 * 60_000L)
-                    continue
-                }
-                heldSince = 0L
-                runCatching { g.repository.refreshDue() }.onFailure { Logs.w(TAG, "refresh loop", it) }
+                // Waits for playback to stop: see GuideWork.
+                runCatching { g.guideWork.later(GuideJobs(sources = GuideWork.due(g.db.sources().all(), System.currentTimeMillis()))) }
+                    .onFailure { Logs.w(TAG, "refresh loop", it) }
                 delay(30 * 60_000L)
             }
         }
@@ -82,6 +84,7 @@ class FerryService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        startJob?.cancel()
         refreshJob?.cancel()
         syncJob?.cancel()
         harbourJob?.cancel()
@@ -119,7 +122,21 @@ class FerryService : Service() {
         private const val HARBOUR = "dev.sysmoon.harbour"
         private const val HARBOUR_REMINDER = "dev.sysmoon.harbour.REMINDER"
 
-        fun start(context: Context) {
+        private const val FIRST_FRAME_MAX_MS = 12_000L
+        private const val SETTLE_MS = 3_000L
+        private val firstFrame = CompletableDeferred<Unit>()
+        private val startedUp = CompletableDeferred<Unit>()
+        @Volatile private var forScreen = false
+
+        /** Ferry's first frame is on screen: what was held back for it starts about three seconds from now. */
+        fun screenReady() { firstFrame.complete(Unit) }
+
+        /** Returns once work that isn't the first screen may begin; at once when that was long ago. */
+        suspend fun awaitStartUp() { withTimeoutOrNull(FIRST_FRAME_MAX_MS + SETTLE_MS) { startedUp.await() } }
+
+        /** [screen]: Ferry's own screen is opening, and comes first. */
+        fun start(context: Context, screen: Boolean = true) {
+            forScreen = screen
             ContextCompat.startForegroundService(context, Intent(context, FerryService::class.java))
         }
     }
@@ -130,7 +147,7 @@ class BootReceiver : BroadcastReceiver() {
         // Boot, and after an update (the old process is killed and some TVs don't restart it),
         // so Home Assistant control and the web page come back on their own.
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            FerryService.start(context)
+            FerryService.start(context, screen = false)
         }
     }
 }

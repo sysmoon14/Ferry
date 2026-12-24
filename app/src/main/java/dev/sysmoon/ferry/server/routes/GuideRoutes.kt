@@ -1,6 +1,7 @@
 package dev.sysmoon.ferry.server.routes
 
 import androidx.room.withTransaction
+import dev.sysmoon.ferry.GuideJobs
 import dev.sysmoon.ferry.Logs
 import dev.sysmoon.ferry.data.BbcIplayer
 import dev.sysmoon.ferry.data.CatchupProbe
@@ -8,6 +9,7 @@ import dev.sysmoon.ferry.data.SkyLineup
 import dev.sysmoon.ferry.data.SourceEntity
 import dev.sysmoon.ferry.data.epgKey
 import dev.sysmoon.ferry.mqtt.MqttBridge
+import dev.sysmoon.ferry.needsLogin
 import dev.sysmoon.ferry.player.PlayTarget
 import dev.sysmoon.ferry.server.*
 import io.ktor.http.ContentType
@@ -40,15 +42,20 @@ import kotlinx.serialization.json.buildJsonObject
 internal fun Route.guideRoutes(api: ApiContext) {
     with(api) {
         get("/sky") {
-            if (g.settings.skyLayout() && g.repository.skyReport == null) g.repository.applySky()
+            if (g.settings.skyLayout() && g.repository.skyReport == null) g.guideWork.now(GuideJobs(sky = true), whilePlaying = false)
             call.respond(skyStatus())
         }
         put("/sky") {
             val input = call.receive<SkyInput>()
             val region = input.region.takeIf { it in SkyLineup.REGIONS } ?: SkyLineup.DEFAULT_REGION
+            val changed = input.enabled != g.settings.skyLayout() || region != g.settings.skyRegion()
             g.settings.setSky(input.enabled, region, input.extraGroups.toSet())
-            g.repository.applySky()
-            g.scope.launch { g.repository.fillGuideGaps() }
+            // Groups shown as their own section are only listed, so choosing them needs no matching.
+            // Turning the layout off is quick; matching a big playlist waits if something is playing.
+            if (changed || (input.enabled && g.repository.skyReport?.error != null)) {
+                g.guideWork.now(GuideJobs(sky = true), whilePlaying = !input.enabled)
+                g.guideWork.later(GuideJobs(gaps = true))
+            }
             call.respond(skyStatus())
         }
         // Hand-pick the playlist channel for a Sky number (channelId null clears the pick).
@@ -60,7 +67,7 @@ internal fun Route.guideRoutes(api: ApiContext) {
                 dev.sysmoon.ferry.data.streamKey(primary.sourceId, primary.streamUrl)
             }
             g.settings.setSkyOverride(input.number, key)
-            g.repository.applySky()
+            g.guideWork.now(GuideJobs(sky = true), whilePlaying = true)
             call.respond(skyStatus())
         }
 
@@ -75,21 +82,25 @@ internal fun Route.guideRoutes(api: ApiContext) {
                 val changed = merge != g.settings.mergeDuplicates()
                 g.settings.setMergeDuplicates(merge)
                 // Merging happens at import, so re-import to apply it.
-                if (changed) g.scope.launch { g.repository.refreshDue(force = true) }
+                if (changed) g.guideWork.later(GuideJobs(sources = g.db.sources().all().filter { !it.needsLogin }.map { it.id }.toSet()))
             }
             o.sportsGuides?.let { on ->
+                val changed = on != g.settings.sportsGuides()
                 g.settings.setSportsGuides(on)
-                g.scope.launch { g.repository.fillGuideGaps() }
+                if (changed) g.guideWork.later(GuideJobs(gaps = true))
             }
             o.backupEpgUrls?.let { urls ->
                 val clean = urls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }
+                val changed = clean != g.settings.backupEpgUrls()
                 g.settings.setBackupEpgUrls(clean)
-                g.scope.launch { g.repository.fillGuideGaps() }
+                if (changed) g.guideWork.later(GuideJobs(gaps = true))
             }
+            o.myTeams?.let { g.settings.setMyTeams(it.toSet()) }
+            o.guideComfortable?.let { g.settings.setGuideComfortable(it) }
             call.respond(options())
         }
         post("/guide/fill") {
-            g.repository.fillGuideGaps()
+            g.guideWork.now(GuideJobs(gaps = true), whilePlaying = true)
             call.respond(options())
         }
 

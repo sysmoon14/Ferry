@@ -38,6 +38,38 @@ fun afterRecording(position: Long, length: Long, played: Long, stillOn: Boolean)
     else -> AfterRecording.LIVE
 }
 
+/** Where a skip in a recording goes. */
+sealed interface Skip {
+    /** That far into the programme. */
+    data class To(val position: Long) : Skip
+    /** Past the end: on to what came after. */
+    data object Next : Skip
+    /** Past what has been broadcast so far. */
+    data object Live : Skip
+}
+
+/**
+ * A skip from [from] to [to] (ms into a programme [length] long, [aired] of it broadcast by now). A
+ * recording that can't jump about ([wholeMinutes]) is asked for again from the new place, which only
+ * works on whole minutes: rounded the way the skip was going, or skipping forward could go nowhere, or back.
+ */
+fun skipTo(from: Long, to: Long, length: Long, aired: Long, wholeMinutes: Boolean): Skip {
+    val target = when {
+        to <= 0 -> 0
+        !wholeMinutes -> to
+        to > from -> (to + MINUTE_MS - 1) / MINUTE_MS * MINUTE_MS
+        else -> to / MINUTE_MS * MINUTE_MS
+    }
+    return when {
+        to <= from -> Skip.To(target)
+        aired < length && target > aired - MINUTE_MS -> Skip.Live
+        target > length - MINUTE_MS -> Skip.Next
+        else -> Skip.To(target)
+    }
+}
+
+private const val MINUTE_MS = 60_000L
+
 /** Recordings often stop a little before the listed end. */
 private const val END_SLACK_MS = 3 * 60_000L
 /** Played this long, a recording counts as working. */

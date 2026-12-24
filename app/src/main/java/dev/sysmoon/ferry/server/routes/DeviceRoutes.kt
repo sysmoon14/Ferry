@@ -39,7 +39,7 @@ import kotlinx.serialization.json.buildJsonObject
 /** Status, device name, paired devices and the live status socket. */
 internal fun Route.deviceRoutes(api: ApiContext) {
     with(api) {
-        get("/status") { call.respond(g.player.state.value.toStatus(g.settings.deviceName(), g.player.stats())) }
+        get("/status") { call.respond(g.player.state.value.toStatus(g.settings.deviceName(), g.player.stats(), g.commands.canOpen)) }
 
         put("/device") {
             val req = call.receive<DeviceDto>()
@@ -65,7 +65,7 @@ internal fun Route.deviceRoutes(api: ApiContext) {
         webSocket("/ws") {
             val name = g.settings.deviceName()
             g.player.state.collectLatest { state ->
-                send(Frame.Text(json.encodeToString(state.toStatus(name))))
+                send(Frame.Text(json.encodeToString(state.toStatus(name, canOpen = g.commands.canOpen))))
             }
         }
     }

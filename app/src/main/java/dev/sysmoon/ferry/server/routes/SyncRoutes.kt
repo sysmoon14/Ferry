@@ -51,9 +51,23 @@ internal fun Route.syncRoutes(api: ApiContext) {
             val e = call.receive<FerryExport>()
             call.respond(Backup.import(g, e))
         }
+        // The setup this box had before the last import (or before it began to follow another Ferry).
+        get("/import/undo") { call.respond(Backup.undoable(g)) }
+        post("/import/undo") { call.respond(Backup.undo(g)) }
 
         get("/sync") { call.respond(g.sync.status()) }
         get("/sync/peers") { call.respond(g.sync.peers()) }
+        // Pairs with the other box and says what following it would replace; nothing here changes yet.
+        post("/sync/look") {
+            val req = call.receive<FollowRequest>()
+            val result = runCatching { g.sync.look(req.url, req.pin) }
+            result.onSuccess { call.respond(it) }
+                .onFailure { call.respond(HttpStatusCode.BadRequest, ErrorDto(it.message ?: "Couldn't reach that Ferry")) }
+        }
+        delete("/sync/look") {
+            g.sync.leaveIt()
+            call.respond(OkDto())
+        }
         put("/sync") {
             val req = call.receive<FollowRequest>()
             val result = runCatching { g.sync.follow(req.url, req.pin) }

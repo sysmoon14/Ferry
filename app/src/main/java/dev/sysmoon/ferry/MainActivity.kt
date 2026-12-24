@@ -2,6 +2,7 @@ package dev.sysmoon.ferry
 
 import android.content.Intent
 import android.view.WindowManager
+import android.widget.Toast
 import dev.sysmoon.ferry.player.PlaybackState
 import androidx.compose.runtime.remember
 import android.os.Bundle
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.lifecycleScope
 import dev.sysmoon.ferry.ui.ALL
 import dev.sysmoon.ferry.ui.Section
@@ -49,11 +51,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import dev.sysmoon.ferry.ui.PlayerScreen
 import dev.sysmoon.ferry.ui.SettingsScreen
+import dev.sysmoon.ferry.data.displayName
 import dev.sysmoon.ferry.player.PlayTarget
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 
@@ -231,6 +236,8 @@ class MainActivity : ComponentActivity() {
                     if (moving) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
+                // The web server and the rest wait for this: the first picture on screen comes first.
+                LaunchedEffect(Unit) { withFrameNanos { }; withFrameNanos { }; FerryService.screenReady() }
                 val sleepWarning by graph.sleep.warning.collectAsState()
                 val due by graph.reminders.due.collectAsState()
                 val update by graph.updater.state.collectAsState()
@@ -410,8 +417,17 @@ class MainActivity : ComponentActivity() {
         pendingResume = false
         covered = true
         resuming = lifecycleScope.launch {
-            if (!graph.settings.resumeLastChannel() || graph.settings.lastChannelId() == null) {
+            val last = graph.settings.lastChannelId()
+            if (!graph.settings.resumeLastChannel() || last == null) {
                 covered = false
+                return@launch
+            }
+            // The channel that was on when Ferry crashed would only crash it again, at every opening.
+            if (!withContext(Dispatchers.Default) { CrashGuard.shouldResume(last) }) {
+                backToGuide(rail = true)
+                covered = false
+                val name = graph.db.channels().get(last)?.displayName ?: return@launch
+                Toast.makeText(this@MainActivity, "Ferry closed while $name was on, so it hasn't been put back on", Toast.LENGTH_LONG).show()
                 return@launch
             }
             openPlayerInstantly()

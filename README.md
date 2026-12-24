@@ -230,8 +230,11 @@ and on again counts as a button press, and the clock doesn't run while the scree
 
 ### Refreshes
 
-Playlists and guides reload every 12 hours per source (or from **Refresh now**), but never while
-something is playing: the refresh waits for playback to stop (at most two hours). New listings
+Playlists and guides reload every 12 hours per source, but not while something is playing: the refresh
+waits for playback to stop (at most two hours). So does everything else that is heavy work for a TV:
+matching the Sky layout, filling guide gaps, and downloads that Keep in sync or a changed option asks for.
+Whatever piles up meanwhile is done in one go. **Refresh now**, adding a playlist and importing a file run
+straight away, and the web page shows what is running, what is waiting and what went wrong. New listings
 replace old ones in place and whatever a source no longer lists is dropped afterwards, so the guide
 never goes blank mid-refresh.
 
@@ -251,17 +254,26 @@ ZA, AU, US…). A channel's country comes from its name or group ("NO: V Sport 1
 
 ### Backup & sync between boxes
 
-**Device → Backup & sync → Export settings** downloads a JSON file with this box's playlists (including
-logins), options, Sky layout and picks, group choices, favourites and channel order. On the other box's web
-page, **Import settings…** makes it match: playlists already there (same server and login) are kept,
-others are added, and ones not in the file are removed. Each box keeps its own name, pairing and Home
-Assistant identity, and downloads its own guide. Passwords (playlist logins and the MQTT password) are left
-out unless you tick **Include passwords**; without them, playlists the other box already has keep their
-logins. With them, keep the file private.
+**Device → Backup & sync → Export settings** downloads a JSON file with this box's playlists, options, Sky
+layout and picks, group choices, favourites, channel order, hand-picked streams, My teams and competitions.
+On the other box's web page, **Import settings…** makes it match: playlists already there (same server and
+login) are kept, others are added, and ones not in the file are removed. Only new or changed playlists are
+downloaded; favourites and the like are applied where they are. Each box keeps its own name, pairing and
+Home Assistant identity, and downloads its own guide.
+
+The file has no login in it anywhere unless you tick **Include logins**: no passwords or usernames, no
+stream addresses (they contain the login), and no playlist or guide link that may be a private one, which is
+any link that isn't plainly to a public file. The page lists what was left out. Playlists the other box
+already has keep their logins and links; new ones say there that they need theirs, and favourites are put in
+place once it is entered. With logins, keep the file private.
 
 **Keep in sync** (same card) makes a box follow another Ferry: pick it from **Find Ferry boxes** (or enter
-its address), type the PIN shown on its **Settings** screen, and it copies the setup straight
-away, then checks every 15 minutes and applies any changes. It's one-way: make changes on the box you follow.
+its address) and type the PIN shown on its **Settings** screen. Ferry says how many playlists each box has
+and asks before it replaces anything. It then takes over the setup, checks every 15 minutes and applies any
+changes. It's one-way: make changes on the box you follow.
+
+**Undo last import** puts back the setup this box had before the last import, or before it began to follow
+another box (which it then stops doing). A setup with no playlists is never applied to a box that has some.
 
 ### Let HA bring Ferry to the front
 
@@ -272,6 +284,7 @@ adb shell appops set dev.sysmoon.ferry SYSTEM_ALERT_WINDOW allow
 ```
 
 Without it, MQTT/API commands still work while Ferry is open; from the background, use the Android TV Remote deep link below instead.
+The web page says so when Play can't work for this reason, and `/api/play` answers 409.
 
 ## BBC iPlayer (optional, UK only)
 
@@ -306,7 +319,7 @@ Each TV's device page has a **Visit** link to its web setup page.
 | `sensor.<name>_next_match` | Kick-off of the next match for My teams (timestamp), with title, competition, score and `deep_link` attributes |
 | `event.<name>_events` | `reminder` (a reminded programme is starting), `sleep` (timer stopped playback), `failover` (fell back to another stream: `channel`, `reason`, `from_stream`, `to_stream`) and `backstop` (retuned a frozen stream) |
 | `update.<name>_ferry` | Installed vs latest GitHub release; **Install** downloads it and asks to confirm the next time Ferry is on screen (never over another app) |
-| `sensor.<name>_last_crash` | When Ferry last crashed or caught an error (diagnostic), with the error, where in the code, the version, whether it closed Ferry and whether it reopened the channel, and the last 25 lines of Ferry's log |
+| `sensor.<name>_last_crash` | When Ferry last crashed, froze, was closed by the TV to free memory or caught an error (diagnostic), with the error, where in the code, the version, whether it closed Ferry and whether it reopened the channel, and the last 25 lines of Ferry's log |
 
 Topics (`base = ferry/<device-id>`):
 
@@ -386,9 +399,9 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | Method | Path | |
 |---|---|---|
 | POST | `/pair` | `{pin}` → `{token}` (no auth; 5 wrong PINs = 60s lockout) |
-| GET | `/status` | now playing, with `playback` stats (resolution, fps, bitrate, codecs, decoder, dropped frames, buffer) |
+| GET | `/status` | now playing, with `playback` stats (resolution, fps, bitrate, codecs, decoder, dropped frames, buffer). `canOpen` is false when Play can't bring Ferry to the front |
 | WS | `/ws` | status pushes |
-| GET/POST | `/sources` | list / add (triggers import) |
+| GET/POST | `/sources` | list / add (triggers import). `refreshing`: being downloaded; `waiting`: once nothing is playing; `needsLogin`: its login was left out of the backup it came from |
 | PUT/DELETE | `/sources/{id}` | edit (`password: null` keeps it) / delete |
 | POST | `/sources/{id}/refresh` | |
 | GET | `/channels?q=&group=&limit=&offset=` | paged |
@@ -399,16 +412,17 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET | `/channels/{id}/later` | what is on that channel now and what follows (up to 12): `title`, `start`, `stop` (epoch ms), `reminder` |
 | GET | `/reminders` | the reminders that are set: `channelId`, `channel`, `title`, `start`, `stop`, `fixtureId` (for a match) |
 | POST | `/reminders` | `{channelId, start, on?}` sets the reminder for the programme starting then, or removes it (`on: false`) |
+| POST | `/reminders/cancel` | `{channelId, start, fixtureId?}` cancels a reminder as `/reminders` lists it |
 | POST | `/reminders/take` | the reminders that have come due and nobody has been shown yet; Ferry then leaves showing them to the caller |
 | POST | `/groups/hidden` | `{group, hidden}` |
 | POST | `/favourites/order` | `{ids: [...]}` |
-| POST | `/play` | `{channelId? tvgId? number? name?}` |
+| POST | `/play` | `{channelId? tvgId? number? name?}`; 409 if Ferry isn't on screen and may not open itself |
 | GET | `/provider/categories` | the provider lists' categories: `sourceId`, `source`, `name` (null = none), `count` |
 | GET | `/provider/streams?source=&group=` | a category's streams in the provider's order (leave out `group` for the ones without a category): `id`, `name`, `tvgId`, `group`, `number`, `quality`, `backup`, `hidden` |
 | GET | `/provider/search?q=&limit=` | every stream whose name matches, backups and hidden ones included |
 | POST | `/provider/play` | `{id}` plays that stream only, with no fallback |
-| POST | `/key` | `{key}` |
-| GET/PUT | `/mqtt` | passwords are write-only |
+| POST | `/key` | `{key}`; `up`, `down` and `last` with nothing playing open Ferry on the last channel |
+| GET/PUT | `/mqtt` | passwords are write-only; GET says whether it is `connected`, `since` when, and the `lastError` |
 | POST | `/mqtt/test` | |
 | PUT | `/device` | `{name}` |
 | GET | `/tokens` | paired devices: `id`, `label`, `pairedAt`, `lastUsedAt`, `current` |
@@ -417,11 +431,15 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET/PUT | `/groups/detail`, `/groups/visible` | group list with hidden state / set the groups to use |
 | GET/PUT | `/sky` | Sky layout status / `{enabled, region, extraGroups}` |
 | PUT | `/sky/override` | `{number, channelId?}` manual Sky match (null clears) |
-| GET/PUT | `/options` | `{mergeDuplicates?, resumeLastChannel?, backupEpgUrls?, sportsGuides?, idleStopHours?, competitions?}` (GET lists `allCompetitions`) |
+| GET/PUT | `/options` | `{mergeDuplicates?, resumeLastChannel?, backupEpgUrls?, sportsGuides?, idleStopHours?, competitions?, myTeams?, guideComfortable?}` (GET lists `allCompetitions`) |
+| GET | `/football/teams` | the clubs in the chosen competitions, for `myTeams`: `id`, `name`, `logo` |
+| GET/POST | `/update` | the installed and latest version and how an update is getting on / `{install?}`: install it, or look for one |
 | POST | `/guide/fill` | fill guide gaps now |
-| GET | `/export` | settings export; add `?secrets=1` to include playlist and MQTT passwords |
+| GET | `/export` | settings export; `leftOut` lists what may carry a login. Add `?secrets=1` to include it all |
 | POST | `/import` | apply an export to this box |
+| GET/POST | `/import/undo` | whether there is an import to undo / undo it |
 | GET/PUT/DELETE | `/sync` | follow status / follow `{url, pin}` / stop following |
+| POST/DELETE | `/sync/look` | `{url, pin}` pairs and says how many playlists each box has, changing nothing / not following it after all |
 | GET | `/sync/peers` | other Ferry boxes found on the network |
 | POST | `/sync/now` | check the followed box now |
 | GET | `/debug/crash` | the last crash / caught error with its stack trace (plain text) |
@@ -436,6 +454,8 @@ app/src/main/java/dev/sysmoon/ferry/
   MainActivity.kt      screens + intent handling
   DeepLinks.kt         ferry:// and PLAY intent parsing/building
   RemoteCommands.kt    shared command handling for MQTT + API
+  GuideWork.kt         queue for refreshes, Sky matching and gap filling, which wait for playback to stop
+  CrashGuard.kt        crash reports, and reopening after one
   data/                Room entities/DAOs, repository (import/refresh), DataStore settings
   parse/               M3U, XMLTV parsers (pure Kotlin, unit-tested)
   player/              PlayerController (single ExoPlayer, now/next state)
@@ -472,12 +492,17 @@ app/src/main/assets/web/index.html   config page (no build step)
   carries on. If Ferry does crash while a live channel is on, Android restarts it and Ferry reopens on
   that channel within a few seconds (at most twice in 10 minutes, so a crash loop can't keep it cycling).
   Either way it shows up in HA as **Last crash**, with the tail of Ferry's own log (`/api/debug/log` has
-  all of it). Ferry's player only ever runs on the main thread. In tunnelled mode the backstop judges
-  "frozen" by the playback position alone, since the decoder's frame counters don't tick there.
+  all of it). Crashes inside the video decoder, freezes and being closed for memory leave Ferry no chance to
+  note anything, so they are read back from Android at the next start (Android 11 and later). Ferry's
+  player only ever runs on the main thread. In tunnelled mode the backstop judges "frozen" by the playback
+  position alone, since the decoder's frame counters don't tick there.
 - Leaving the app (Home) stops playback; the service keeps running for HA control.
 - Most providers allow one stream per account at a time; a second box (or another app) on the same
   account gets "provider refused the stream (HTTP 407)".
-- Renaming the device updates HA after the next MQTT reconnect (toggle MQTT or restart the app).
+- The web server, MQTT and the update check start about three seconds after Ferry's first screen is up, so
+  they don't slow it down (straight away when the TV starts Ferry in the background).
+- **MQTT** reconnects 1, 2, 5, then every 15 seconds after losing the broker, and at once when the network
+  comes back. `online` is repeated every minute.
 - App data copied from another box (adb, cloned install) is detected and given its own device identity, so
   two boxes never appear as one device in HA. Use Backup & sync to copy settings instead.
 - Streams that ExoPlayer can't decode (rare TS muxing, some AC3 on cheap boxes) will need the planned libVLC fallback.

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.SecureRandom
@@ -135,15 +136,17 @@ class Settings(private val context: Context) {
     suspend fun sportsGuides(): Boolean = store.data.first()[Keys.sportsGuides] ?: true
     suspend fun setSportsGuides(on: Boolean) = store.edit { it[Keys.sportsGuides] = on }
 
+    // Every setting lives in one file and any write wakes every flow. These two set off a week of
+    // fixtures being read, so they speak up only when they change themselves.
     /** Football: ESPN ids of the user's clubs. */
-    val myTeams: Flow<Set<String>> = store.data.map { it[Keys.myTeams] ?: emptySet() }
+    val myTeams: Flow<Set<String>> = store.data.map { it[Keys.myTeams] ?: emptySet() }.distinctUntilChanged()
     suspend fun toggleMyTeam(id: String) = store.edit { p ->
         val old = p[Keys.myTeams] ?: emptySet()
         p[Keys.myTeams] = if (id in old) old - id else old + id
     }
 
     /** Competitions shown on the Sports screen (Competition names); the defaults until set. */
-    val competitions: Flow<Set<String>> = store.data.map { it[Keys.competitions] ?: Competition.DEFAULT }
+    val competitions: Flow<Set<String>> = store.data.map { it[Keys.competitions] ?: Competition.DEFAULT }.distinctUntilChanged()
     suspend fun competitions(): Set<String> = competitions.first()
     suspend fun setCompetitions(names: Set<String>) = store.edit { it[Keys.competitions] = names }
 
@@ -353,6 +356,11 @@ class Settings(private val context: Context) {
 
     suspend fun lastChannelId(): String? = store.data.first()[Keys.lastChannel]
     suspend fun setLastChannelId(id: String) = store.edit { it[Keys.lastChannel] = id }
+
+    // ---- For the web page, backups and Keep in sync
+    suspend fun setMyTeams(ids: Set<String>) = store.edit { it[Keys.myTeams] = ids }
+    /** Replaces every hand-picked stream (row id → stream id). */
+    suspend fun setPinnedStreams(pins: Map<String, String>) = store.edit { it[Keys.pinnedStreams] = pins.map { (row, stream) -> "$row=$stream" }.toSet() }
 
     fun newToken(): String = ByteArray(24).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 

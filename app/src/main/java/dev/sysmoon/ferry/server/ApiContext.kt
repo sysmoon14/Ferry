@@ -1,7 +1,10 @@
 package dev.sysmoon.ferry.server
 
+import androidx.room.InvalidationTracker
 import dev.sysmoon.ferry.AppGraph
+import dev.sysmoon.ferry.CommandResult
 import dev.sysmoon.ferry.data.BbcIplayer
+import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.Competition
 import dev.sysmoon.ferry.data.Fixture
 import dev.sysmoon.ferry.data.FootballData
@@ -11,13 +14,20 @@ import dev.sysmoon.ferry.data.PopularNow
 import dev.sysmoon.ferry.data.SkyLineup
 import dev.sysmoon.ferry.data.SourceType
 import dev.sysmoon.ferry.data.epgKey
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.parseAuthorizationHeader
+import io.ktor.server.response.respond
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -28,6 +38,7 @@ import kotlinx.serialization.json.buildJsonObject
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** A request for something that isn't there: answered with 404. */
 class NotFound(message: String) : RuntimeException(message)
@@ -37,6 +48,29 @@ internal class ApiContext(val g: AppGraph) {
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val background = BackgroundResults(g.scope)
 
+    // The channels /popular/now chooses from. Working that out reads every channel and compares each
+    // name, and Harbour asks every few minutes, so both are kept until the channels change.
+    private val popularBig = Kept { PopularNow.channels(popularRows()) }
+    private val popularSports = Kept { PopularNow.sports(popularRows()) }
+    @Volatile private var watchingChannels = false
+
+    private suspend fun popularRows(): List<ChannelEntity> {
+        val dao = g.db.channels()
+        return (dao.favourites() + dao.skyAll().ifEmpty { dao.allPrimaries() }).filter { !it.hidden }.distinctBy { it.id }
+    }
+
+    private suspend fun watchChannels() {
+        if (watchingChannels) return
+        withContext(Dispatchers.IO) {
+            g.db.invalidationTracker.addObserver(object : InvalidationTracker.Observer("channels") {
+                override fun onInvalidated(tables: Set<String>) { popularBig.forget(); popularSports.forget() }
+            })
+        }
+        watchingChannels = true
+        // Anything kept before the watch began may already be out of date.
+        popularBig.forget(); popularSports.forget()
+    }
+
     suspend fun options() = OptionsDto(
         mergeDuplicates = g.settings.mergeDuplicates(),
         resumeLastChannel = g.settings.resumeLastChannel(),
@@ -45,6 +79,10 @@ internal class ApiContext(val g: AppGraph) {
         idleStopHours = g.settings.idleStopHours(),
         competitions = g.settings.competitions().toList(),
         allCompetitions = Competition.entries.map { CompetitionDto(it.name, it.label) },
+        myTeams = g.settings.myTeams.first().toList(),
+        guideComfortable = g.settings.guideComfortable.first(),
+        guideWaiting = g.guideWork.waiting().run { gaps || sources.isNotEmpty() },
+        guideWorking = g.guideWork.underway().run { gaps || sources.isNotEmpty() },
         guideGaps = g.repository.gapReport?.let { GuideGapsDto(it.missing, it.fromSky, it.fromBackup, it.errors, it.at, it.fromSportsGuides) },
     )
 
@@ -60,6 +98,8 @@ internal class ApiContext(val g: AppGraph) {
             unmatched = report?.unmatched.orEmpty().map { SkyChannelDto(it.number, it.title, it.section) },
             error = report?.error,
             notes = report?.notes.orEmpty().map { SkyNoteDto(it.number, it.title, it.channel, it.how) },
+            waiting = g.guideWork.waiting().run { sky || sources.isNotEmpty() },
+            working = g.guideWork.underway().run { sky || sources.isNotEmpty() },
         )
     }
 
@@ -71,10 +111,11 @@ internal class ApiContext(val g: AppGraph) {
         val now = System.currentTimeMillis()
         val start = from ?: now
         val end = to ?: (now + 12 * 3_600_000L)
-        val rows = g.db.channels().allPrimaries().groupBy { it.epgKey }
-        val hits = g.db.programmes().spanning(end, start, end + 12 * 3_600_000L) // start <= end AND stop >= start
+        // Found by the database: reading half a day of a big guide to look through it here could run
+        // the TV out of memory.
+        val hits = g.db.programmes().mentioning(likePattern(q), start, end, end + 12 * 3_600_000L, 300)
             .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.description.orEmpty().lowercase().contains(q) }
-            .take(300)
+        val rows = hits.map { it.channelKey }.distinct().chunked(400).flatMap { g.db.channels().carrying(it) }.groupBy { it.epgKey }
         return buildJsonArray {
             hits.forEach { p ->
                 add(buildJsonObject {
@@ -91,11 +132,10 @@ internal class ApiContext(val g: AppGraph) {
 
     /** What most people are likely to be watching at [now]: see [PopularNow]. */
     suspend fun popularNow(now: Long): List<PopularDto> {
-        val dao = g.db.channels()
-        val rows = (dao.favourites() + dao.skyAll().ifEmpty { dao.allPrimaries() }).filter { !it.hidden }.distinctBy { it.id }
-        val big = PopularNow.channels(rows)
+        watchChannels()
+        val big = popularBig.get()
         val live = liveMatches(now)
-        val sports = if (live.isEmpty()) emptyList() else PopularNow.sports(rows)
+        val sports = if (live.isEmpty()) emptyList() else popularSports.get()
         val asked = (big + sports).distinctBy { it.id }
         val listings = asked.map { it.epgKey }.distinct().chunked(500).flatMap { g.db.programmes().window(it, now, now + 6 * 3_600_000L) }
         val byKey = listings.groupBy { it.channelKey }
@@ -162,10 +202,53 @@ internal class BackgroundResults(private val scope: CoroutineScope, private val 
     }
 }
 
+/** One answer, kept until [forget]. */
+internal class Kept<T : Any>(private val work: suspend () -> T) {
+    private val lock = Mutex()
+    private val age = AtomicInteger()
+    @Volatile private var kept: Pair<Int, T>? = null
+
+    suspend fun get(): T = lock.withLock {
+        kept?.takeIf { it.first == age.get() }?.second ?: run {
+            // Forgotten while it was being worked out: this answer is still given, but not kept.
+            val began = age.get()
+            work().also { kept = began to it }
+        }
+    }
+
+    fun forget() { age.incrementAndGet() }
+}
+
+/**
+ * [q] as an SQL LIKE pattern (ESCAPE '!') that finds it anywhere. SQLite only ignores case for plain
+ * letters, so any other character matches whatever is there, and the caller looks again.
+ */
+internal fun likePattern(q: String): String = buildString {
+    append('%')
+    q.codePoints().forEach { c ->
+        when {
+            c > 127 -> append('_')
+            c == '%'.code || c == '_'.code || c == '!'.code -> append('!').append(c.toChar())
+            else -> append(c.toChar())
+        }
+    }
+    append('%')
+}
+
 /** The bearer token of this call: the Authorization header, or ?token= (the WebSocket can't set headers). */
 internal fun ApplicationCall.bearerToken(): String? =
     request.queryParameters["token"]
         ?: (request.parseAuthorizationHeader() as? HttpAuthHeader.Single)?.takeIf { it.authScheme.equals("Bearer", ignoreCase = true) }?.blob
+
+/** Says what came of a play or key command. */
+internal suspend fun ApplicationCall.respondTo(result: CommandResult) = when (result) {
+    CommandResult.DONE -> respond(OkDto())
+    CommandResult.UNKNOWN -> respond(HttpStatusCode.BadRequest, OkDto(false))
+    CommandResult.BLOCKED -> respond(
+        HttpStatusCode.Conflict,
+        ErrorDto("Ferry isn't open on the TV and isn't allowed to open itself. Open it there, or turn on \"Display over other apps\" for Ferry in the TV's settings"),
+    )
+}
 
 internal fun ApplicationCall.longParam(name: String): Long =
     parameters[name]?.toLongOrNull() ?: throw IllegalArgumentException("Bad $name")

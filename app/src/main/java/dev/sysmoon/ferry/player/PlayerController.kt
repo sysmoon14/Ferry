@@ -500,6 +500,8 @@ class PlayerController(
         endZap()
         pausedLive = null
         carriedOn = false
+        skipJob?.cancel()
+        _skippingTo.value = null
     }
 
     // Streams of the channel being played, best first, and which one is on.
@@ -868,15 +870,18 @@ class PlayerController(
         when (then) {
             AfterRecording.RESUME -> startCatchUp(channel, programme, offsetMs = position)
             AfterRecording.LIVE -> goLive(if (lost) "Couldn't go back to where you paused, so this is live" else "Back to live")
-            AfterRecording.NEXT -> {
-                playJob?.cancel()
-                playJob = scope.launch {
-                    val next = runCatching { db.programmes().window(listOf(channel.epgKey), programme.stop - 60_000, programme.stop + 6 * 3_600_000L) }
-                        .getOrDefault(emptyList()).sortedBy { it.start }.firstOrNull { it.start >= programme.stop - 60_000 }
-                    if (next != null && canCatchUp(channel, next)) startCatchUp(channel, next, notice = "Next: ${next.title}")
-                    else goLive("Back to live")
-                }
-            }
+            AfterRecording.NEXT -> playNext(channel, programme)
+        }
+    }
+
+    /** What was on after [programme], from the archive, or live TV when that is still to come. */
+    private fun playNext(channel: ChannelEntity, programme: ProgrammeEntity) {
+        playJob?.cancel()
+        playJob = scope.launch {
+            val next = runCatching { db.programmes().window(listOf(channel.epgKey), programme.stop - 60_000, programme.stop + 6 * 3_600_000L) }
+                .getOrDefault(emptyList()).sortedBy { it.start }.firstOrNull { it.start >= programme.stop - 60_000 }
+            if (next != null && canCatchUp(channel, next)) startCatchUp(channel, next, notice = "Next: ${next.title}")
+            else goLive("Back to live")
         }
     }
 
@@ -905,28 +910,39 @@ class PlayerController(
         val s = _state.value
         val ch = s.channel ?: return
         val programme = s.now ?: return
-        scope.launch {
-            if (s.catchup) {
-                val length = programme.stop - programme.start
-                val target = ((catchupPosition() ?: 0L) + deltaMs).coerceIn(0, length - 1_000)
-                val seekable = withContext(Dispatchers.Main) { player.isCurrentMediaItemSeekable && player.duration > 0 }
-                if (seekable && target >= catchupBase) {
-                    withContext(Dispatchers.Main) { player.seekTo(target - catchupBase) }
-                } else {
-                    startCatchUp(ch, programme, offsetMs = target)
-                }
-            } else if (deltaMs < 0 && canCatchUp(ch, programme)) {
-                startCatchUp(ch, programme, offsetMs = System.currentTimeMillis() - programme.start + deltaMs)
+        if (!s.catchup && (deltaMs > 0 || !canCatchUp(ch, programme))) return
+        skipJob?.cancel()
+        skipJob = scope.launch(Dispatchers.Main.immediate) {
+            val aired = System.currentTimeMillis() - programme.start
+            val here = if (s.catchup) catchupBase + player.currentPosition.coerceAtLeast(0)
+                else (pausedLive?.at ?: System.currentTimeMillis()) - programme.start
+            // Presses add up: from where the last one was heading, not from the picture it hasn't left yet.
+            val to = ((_skippingTo.value ?: here) + deltaMs).coerceAtLeast(0)
+            val within = s.catchup && player.isCurrentMediaItemSeekable && player.duration > 0 && to >= catchupBase
+            val length = programme.stop - programme.start
+            _skippingTo.value = minOf(to, length)
+            // Asking for the recording again takes a second or two, so once, when the pressing stops.
+            if (!within) delay(SKIP_GATHER_MS)
+            when (val skip = skipTo(here, to, length, aired, wholeMinutes = !within)) {
+                is Skip.To -> if (within) { player.seekTo(skip.position - catchupBase); _skippingTo.value = null }
+                    else startCatchUp(ch, programme, offsetMs = skip.position)
+                Skip.Next -> { supersede(); playNext(ch, programme) }
+                Skip.Live -> goLive("Back to live")
             }
         }
     }
+
+    private var skipJob: Job? = null
+    private val _skippingTo = MutableStateFlow<Long?>(null)
+    /** How far into the programme a skip on its way is going. */
+    val skippingTo: StateFlow<Long?> = _skippingTo.asStateFlow()
 
     /** Restart what's on: catch-up from the programme start. */
     fun restartProgramme() {
         val s = _state.value
         val ch = s.channel ?: return
         val programme = s.now ?: return
-        if (s.catchup) seekBy(-(catchupBase + 24 * 3_600_000L)) // to the start
+        if (s.catchup) seekBy(-24 * 3_600_000L) // to the start
         else if (canCatchUp(ch, programme)) startCatchUp(ch, programme, offsetMs = 0)
     }
 
@@ -1065,6 +1081,8 @@ class PlayerController(
         /** On for this long, a channel has been watched. */
         private const val WATCHED_MS = 20_000L
         private const val CATCHUP_WORKING_MS = 60_000L
+        /** Skips pressed this close together are one skip. */
+        private const val SKIP_GATHER_MS = 400L
         private const val STALL_TIMEOUT_MS = 12_000L
         /** Buffering this long after the stream was playing counts as a failure. */
         private const val MID_STALL_TIMEOUT_MS = 15_000L
