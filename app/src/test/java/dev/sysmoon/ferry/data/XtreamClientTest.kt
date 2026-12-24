@@ -52,6 +52,24 @@ class XtreamClientTest {
         }
     }
 
+    // ---- Connections in use
+
+    @Test fun theAccountIsReadBackFromAStreamsAddress() {
+        assertEquals(account, XtreamClient.account(account.liveUrl("1234")))
+        assertEquals(plain, XtreamClient.account("http://tv.example/u/p/12"))
+        assertEquals(plain, XtreamClient.account("http://tv.example/u/p/12.ts"))
+        for (other in listOf("http://tv.example/one.m3u8", "http://tv.example/hls/news/live.m3u8", "bbc:bbc_one_london", ""))
+            assertEquals(other, null, XtreamClient.account(other))
+    }
+
+    @Test fun connectionsInUse() {
+        fun read(json: String) = client.readUsage(json.byteInputStream())?.toString()
+        assertEquals("1 of 2", read("""{"user_info":{"auth":1,"active_cons":"1","max_connections":"2"}}"""))
+        assertEquals("3 of 2", read("""{"user_info":{"active_cons":3,"max_connections":2},"server_info":{}}"""))
+        assertEquals("1", read("""{"user_info":{"active_cons":1,"max_connections":null}}"""))
+        for (reply in listOf("[]", "{}", """{"user_info":{"auth":0}}""", "")) assertEquals(reply, null, read(reply))
+    }
+
     // ---- Diagnostics
 
     @Test fun catchupProbeMasksLogins() {

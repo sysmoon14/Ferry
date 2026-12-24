@@ -136,6 +136,8 @@ class PlayerController(
     private val settings: Settings,
     appScope: CoroutineScope,
     private val bbc: BbcIplayer,
+    /** How many of its connections the account behind a stream's address has in use, if the provider says. */
+    private val accountUsage: suspend (String) -> XtreamClient.Usage? = { null },
 ) {
     /**
      * Everything the controller launches runs on the main thread: ExoPlayer may only be touched
@@ -661,6 +663,7 @@ class PlayerController(
         // id (menu, deep link) starts there.
         val start = if (channel.id == primary.id) 0 else list.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
         recovery.tuned(list.size, start)
+        usageJob?.cancel(); usageJob = null; usage = null
         playCurrentStream(primary, found.now, found.next, notice)
         settings.setLastChannelId(primary.id)
         // "Recently watched" is for channels watched, not every one passed on the way.
@@ -759,6 +762,23 @@ class PlayerController(
         settings.setStreamFailures(streamId, times, keepAfter = now - StreamChoice.FAILURE_WINDOW_MS)
     }
 
+    private var usage: XtreamClient.Usage? = null
+    private var usageJob: Job? = null
+
+    /** The provider's count goes in the message, so it's plain whether something else is really using the account. Asked for once a channel. */
+    private fun lookAtAccount(stream: ChannelEntity) {
+        if (usageJob != null) return
+        usageJob = scope.launch {
+            val counted = accountUsage(stream.streamUrl) ?: return@launch
+            Logs.w(TAG, "The provider counts $counted connections in use")
+            val before = inUse()
+            usage = counted
+            _state.update { it.copy(notice = it.notice?.replace(before, inUse()), error = it.error?.replace(before, inUse())) }
+        }
+    }
+
+    private fun inUse() = "TV account is in use" + (usage?.let { " ($it)" } ?: "")
+
     /**
      * The live stream failed, dropped or stalled (before or during playback). [Recovery] decides:
      * restart the same stream, switch to the channel's next untried stream, retry a round from the
@@ -773,7 +793,8 @@ class PlayerController(
         val busy = error != null && httpCode(error) in ACCOUNT_BUSY
         val action = if (busy) recovery.onBusy(streams.indices.filterTo(mutableSetOf()) { streams[it].sourceId == failed?.sourceId })
             else recovery.onFailure(hadStarted = streamStarted)
-        if (!busy && failed != null && streams.size > 1) scope.launch { noteFailure(failed.id) }
+        if (busy) failed?.let(::lookAtAccount)
+        else if (failed != null && streams.size > 1) scope.launch { noteFailure(failed.id) }
         Logs.w(TAG, "Stream ${from + 1}/${streams.size} of ${channel.name} $reason (started=$streamStarted): $action")
         if (action is Recovery.Action.Switch) _events.tryEmit(PlayerEvent.Failover(reason, from + 1, action.index + 1, streams.size, channel.name))
         when (action) {
@@ -795,10 +816,10 @@ class PlayerController(
             Recovery.Action.Wait -> {
                 playJob?.cancel()
                 playJob = scope.launch {
-                    val notice = "Your TV account is in use — trying again…"
-                    _state.update { it.copy(state = PlaybackState.BUFFERING, notice = notice) }
+                    fun notice() = "Your ${inUse()} — trying again…"
+                    _state.update { it.copy(state = PlaybackState.BUFFERING, notice = notice()) }
                     delay(BUSY_WAIT_MS)
-                    playCurrentStream(channel, current.now, current.next, notice, again = true)
+                    playCurrentStream(channel, current.now, current.next, notice(), again = true)
                 }
             }
             Recovery.Action.RetryRound -> {
@@ -812,6 +833,7 @@ class PlayerController(
             }
             Recovery.Action.GiveUp -> {
                 val msg = when {
+                    busy -> "your ${inUse()}, probably on another TV"
                     error != null -> describe(error, false)
                     else -> "the provider keeps dropping the stream — another device may be using the account"
                 }

@@ -35,6 +35,14 @@ class ChannelRepository(
     private val gapLock = Mutex()
     private val xtream = XtreamClient(http)
 
+    /** How much of its allowance the account behind [streamUrl] is using, if the provider will say within a few seconds. */
+    suspend fun accountUsage(streamUrl: String): XtreamClient.Usage? {
+        val account = XtreamClient.account(streamUrl) ?: return null
+        return kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) { runCatching { xtream.usage(account) }.getOrNull() }
+        }
+    }
+
     data class SkyReport(
         val region: Int,
         val total: Int,

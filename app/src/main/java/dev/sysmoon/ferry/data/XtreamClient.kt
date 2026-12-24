@@ -39,7 +39,16 @@ class XtreamClient(private val http: OkHttpClient) {
 
     companion object {
         private val LIVE_URL = Regex("""^(.*)/live/([^/]+)/([^/]+)/([^/.]+)\.\w+$""")
+        /** The same without "/live", as some playlists have it. */
+        private val SHORT_URL = Regex("""^(https?://[^/]+)/([^/]+)/([^/]+)/\d+(?:\.\w+)?$""")
         private val TIMESHIFT_START = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm")
+
+        /** The account a live stream is played on, or null if it isn't an Xtream live URL. */
+        fun account(liveUrl: String): Account? {
+            val (base, user, pass) = (LIVE_URL.find(liveUrl) ?: SHORT_URL.find(liveUrl))?.destructured ?: return null
+            fun plain(s: String) = java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+            return runCatching { Account(base, plain(user), plain(pass)) }.getOrNull()
+        }
 
         /**
          * Xtream catch-up ("timeshift") URL for a live stream URL, or null if it isn't an Xtream
@@ -111,6 +120,20 @@ class XtreamClient(private val http: OkHttpClient) {
             if (!status.equals("Active", ignoreCase = true)) error("Xtream account status: $status")
         }
         return (info["server_info"]?.obj())?.str("timezone")?.takeIf { it.isNotBlank() }
+    }
+
+    /** How many streams an account has going, of how many it may have ([allowed] 0: no limit, or it doesn't say). */
+    data class Usage(val inUse: Int, val allowed: Int) {
+        override fun toString() = if (allowed > 0) "$inUse of $allowed" else "$inUse"
+    }
+
+    /** What the provider says about the connections in use, or null if it doesn't. */
+    fun usage(account: Account): Usage? = open(account.api()).use(::readUsage)
+
+    internal fun readUsage(input: InputStream): Usage? {
+        val user = objects(input).firstOrNull()?.get("user_info")?.obj() ?: return null
+        val inUse = user.str("active_cons")?.toIntOrNull() ?: return null
+        return Usage(inUse, user.str("max_connections")?.toIntOrNull() ?: 0)
     }
 
     private fun open(url: String): InputStream {
