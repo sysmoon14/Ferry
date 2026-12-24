@@ -1,6 +1,9 @@
 package dev.sysmoon.ferry
 
 import android.content.Intent
+import android.view.WindowManager
+import dev.sysmoon.ferry.player.PlaybackState
+import androidx.compose.runtime.remember
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -48,6 +51,8 @@ import dev.sysmoon.ferry.ui.PlayerScreen
 import dev.sysmoon.ferry.ui.SettingsScreen
 import dev.sysmoon.ferry.player.PlayTarget
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
@@ -210,21 +215,29 @@ class MainActivity : ComponentActivity() {
         handle(link)
         setContent {
             FerryTheme {
-                val playing by graph.player.state.collectAsState()
+                // Only which channel it is: everything else about what's playing would redraw this on each change.
+                val playingId by remember { graph.player.state.map { it.channel?.id }.distinctUntilChanged() }.collectAsState(initial = graph.player.state.value.channel?.id)
+                val moving by remember { graph.player.state.map { it.state == PlaybackState.PLAYING || it.state == PlaybackState.BUFFERING }.distinctUntilChanged() }
+                    .collectAsState(initial = false)
+                // Nobody touches the remote during a film: the TV mustn't take that for nobody being there.
+                LaunchedEffect(moving) {
+                    if (moving) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
                 val sleepWarning by graph.sleep.warning.collectAsState()
                 val due by graph.reminders.due.collectAsState()
                 val update by graph.updater.state.collectAsState()
                 val idleHours by graph.settings.idleStopHours.collectAsState(initial = 0)
                 LaunchedEffect(Unit) { graph.sleep.slept.collect { backToGuide(rail = true) } }
                 // "Still watching?" after [idleHours] of playback with the remote untouched.
-                LaunchedEffect(idleHours, playing.channel?.id) {
-                    if (idleHours <= 0 || playing.channel == null) return@LaunchedEffect
+                LaunchedEffect(idleHours, playingId) {
+                    if (idleHours <= 0 || playingId == null) return@LaunchedEffect
                     while (true) {
                         kotlinx.coroutines.delay(60_000)
                         // Screen off (standby, or a TV that keeps the app running with the panel
                         // dark): don't count, and start afresh when it comes back on.
                         if (!screenOn()) { lastKeyAt = System.currentTimeMillis(); continue }
-                        if (!stillWatching && graph.player.state.value.state == dev.sysmoon.ferry.player.PlaybackState.PLAYING &&
+                        if (!stillWatching && graph.player.state.value.state == PlaybackState.PLAYING &&
                             System.currentTimeMillis() - lastKeyAt >= idleHours * 3_600_000L) stillWatching = true
                     }
                 }
@@ -271,7 +284,7 @@ class MainActivity : ComponentActivity() {
                             onSelect = { guideGroup = it; savePlace() },
                             section = section,
                             onSection = { section = it; savePlace() },
-                            playingId = playing.channel?.id,
+                            playingId = playingId,
                             active = guideActive,
                             playerShowing = screen == Screen.PLAYER,
                             returnSignal = returnSignal,
@@ -307,7 +320,7 @@ class MainActivity : ComponentActivity() {
                         full = screen == Screen.PLAYER,
                         animate = !snapVideo,
                         show = screen == Screen.PLAYER ||
-                            ((screen == Screen.GUIDE || screen == Screen.SEARCH || screen == Screen.FOOTBALL) && playing.channel != null),
+                            ((screen == Screen.GUIDE || screen == Screen.SEARCH || screen == Screen.FOOTBALL) && playingId != null),
                     )
                     if (screen == Screen.PLAYER) {
                         // Leaving the player keeps the stream going in the corner mini player.

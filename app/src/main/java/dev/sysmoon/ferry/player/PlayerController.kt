@@ -28,6 +28,8 @@ import dev.sysmoon.ferry.data.StreamQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -165,12 +167,12 @@ class PlayerController(
         val extractors = DefaultExtractorsFactory()
             .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
             .setConstantBitrateSeekingEnabled(true)
-        // Live IPTV: start fast (1.5 s), then build a deep buffer so a wobbly Wi-Fi moment doesn't
+        // Live IPTV: start fast (0.8 s), then build a deep buffer so a wobbly Wi-Fi moment doesn't
         // show as "buffering" — and after one does, wait for 5 s of video before resuming so it
         // doesn't happen again straight away. Capped in bytes too, so 4K streams don't eat memory
         // (48 MB ≈ 15 s at 25 Mbit/s, which is plenty; SD streams get the full 50 s).
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 5_000)
+            .setBufferDurationsMs(15_000, 50_000, START_BUFFER_MS, 5_000)
             .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -197,6 +199,10 @@ class PlayerController(
                 // A live channel never really "ends": the provider dropped the connection.
                 if (playbackState == Player.STATE_ENDED && live) {
                     reconnect("dropped")
+                    return
+                }
+                if (playbackState == Player.STATE_ENDED && _state.value.catchup) {
+                    recordingEnded()
                     return
                 }
                 // Mid-stream stall: it was playing, then buffers and never comes back.
@@ -264,6 +270,9 @@ class PlayerController(
                     // Before or during playback: move on to the channel's other streams,
                     // then keep retrying for a bit before giving up.
                     reconnect("failed", error)
+                } else if (_state.value.catchup && (carriedOn || catchupPlayed() >= CATCHUP_WORKING_MS)) {
+                    // It was playing (or was meant to carry on from a pause): don't leave them on an error.
+                    recordingEnded()
                 } else {
                     _state.update { it.copy(state = PlaybackState.ERROR, error = describe(error, it.catchup)) }
                 }
@@ -276,6 +285,13 @@ class PlayerController(
             ) {
                 decoderName_ = decoderName
                 Logs.i(TAG, "Video decoder $decoderName (${initializationDurationMs} ms)")
+            }
+            override fun onRenderedFirstFrame(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long,
+            ) {
+                if (tunedAt == 0L) return // the surface changed size, not the channel
+                Logs.i(TAG, "Picture ${android.os.SystemClock.elapsedRealtime() - tunedAt} ms after choosing")
+                tunedAt = 0
             }
         })
         // Keep now/next fresh while something is playing.
@@ -455,10 +471,9 @@ class PlayerController(
     suspend fun resolve(target: PlayTarget): ChannelEntity? = when (target) {
         is PlayTarget.Id -> db.channels().get(target.id) ?: target.tvgId?.let { db.channels().byTvgId(it) }
         is PlayTarget.Tvg -> db.channels().byTvgId(target.tvgId)
-        // In the Sky layout, numbers are Sky's (101 = BBC One).
-        is PlayTarget.Number -> (if (settings.skyLayout()) db.channels().bySkyNumber(target.number) else null)
-            ?: db.channels().byNumber(target.number)
-            ?: db.channels().atPosition((target.number - 1).coerceAtLeast(0))
+        // The number the lists show: Sky's in the Sky layout (101 = BBC One), else the provider's, else
+        // its place. A number no channel shows is nothing, not whatever happens to be that far down.
+        is PlayTarget.Number -> db.channels().byShownNumber(target.number)
         is PlayTarget.Name -> db.channels().byName(target.name)
         PlayTarget.Last -> settings.lastChannelId()?.let { db.channels().get(it) }
             ?: db.channels().atPosition(0)
@@ -466,6 +481,26 @@ class PlayerController(
 
     private var zapScope: ZapScope = ZapScope.All
     private var playJob: Job? = null
+    /** Counts the channel as watched once it has been on for a while. */
+    private var watchedJob: Job? = null
+    /** When the channel on its way was chosen, until its picture shows (for the log). */
+    private var tunedAt = 0L
+
+    /**
+     * Channel up/down follows [z] from now on. Recently watched is taken as it is now: it is
+     * reordered by watching, so following it live only ever went back and forth between two channels.
+     */
+    private suspend fun follow(z: ZapScope) {
+        zapScope = if (z == ZapScope.Recent) ZapScope.Ids("Recently watched", settings.recents()) else z
+    }
+
+    /** Whatever was being tuned, flicked through or held on pause gives way to something newer. */
+    private fun supersede() {
+        playJob?.cancel()
+        endZap()
+        pausedLive = null
+        carriedOn = false
+    }
 
     // Streams of the channel being played, best first, and which one is on.
     @Volatile private var streams: List<ChannelEntity> = emptyList()
@@ -487,10 +522,11 @@ class PlayerController(
         // player): just carry on, don't retune.
         val cur = _state.value
         if (cur.channel?.id == (channel.primaryId ?: channel.id) && !cur.catchup && cur.error == null && streams.isNotEmpty()) {
-            if (scope != null) zapScope = scope
+            endZap()
+            if (scope != null) this.scope.launch { follow(scope) }
             return
         }
-        playJob?.cancel()
+        supersede()
         playJob = this.scope.launch { play(channel, scope) }
     }
 
@@ -499,7 +535,7 @@ class PlayerController(
      * was opened on, so a backup from another region still plays as that row (ITV 1 on 103).
      */
     fun startStream(stream: ChannelEntity, scope: ZapScope? = null, row: ChannelEntity? = null) {
-        playJob?.cancel()
+        supersede()
         playJob = this.scope.launch { play(stream, scope ?: zapScope.takeIf { _state.value.channel != null }, row) }
     }
 
@@ -509,7 +545,7 @@ class PlayerController(
      * reopens on are left as they were; channel up/down carries on in the list you came from.
      */
     fun startExact(stream: ChannelEntity) {
-        playJob?.cancel()
+        supersede()
         playJob = scope.launch { playExact(stream) }
     }
 
@@ -531,7 +567,7 @@ class PlayerController(
         val own = db.channels().streamsOf(primaryId).ifEmpty { listOf(channel) }
         val primary = own.firstOrNull { it.primaryId == null } ?: channel
         val backups = if (primary.skyNumber == null || SkyMatcher.regionalFamily(primary.name) == null) emptyList()
-        else SkyMatcher.regionalBackups(primary, db.channels().regionalCandidates(), own.map { it.id }.toSet())
+        else withContext(Dispatchers.Default) { SkyMatcher.regionalBackups(primary, db.channels().regionalCandidates(), own.map { it.id }.toSet()) }
         if (own.size + backups.size == 1) return own
         return StreamChoice.order(own, backups, settings.pinnedStreams()[primaryId], settings.streamFailures(), System.currentTimeMillis())
     }
@@ -541,7 +577,7 @@ class PlayerController(
 
     /** Plays [stream] on [row] and keeps it as that row's first choice (long-press menu, HA). */
     fun pickStream(stream: ChannelEntity, row: ChannelEntity, scope: ZapScope? = null) {
-        playJob?.cancel()
+        supersede()
         playJob = this.scope.launch {
             settings.setPinnedStream(row.primaryId ?: row.id, stream.id)
             play(stream, scope ?: zapScope.takeIf { _state.value.channel != null }, row)
@@ -551,7 +587,7 @@ class PlayerController(
     /** Lets Ferry choose [row]'s stream again (best first); retunes if [row] is on. */
     fun unpinStream(row: ChannelEntity) {
         val rowId = row.primaryId ?: row.id
-        playJob?.cancel()
+        supersede()
         playJob = this.scope.launch {
             settings.setPinnedStream(rowId, null)
             if (_state.value.channel?.id == rowId) play(row, zapScope)
@@ -562,9 +598,45 @@ class PlayerController(
     private val _currentStreams = MutableStateFlow<List<ChannelEntity>>(emptyList())
     val currentStreams: StateFlow<List<ChannelEntity>> = _currentStreams
 
+    /** The channel that channel up/down has reached but not tuned yet, for the info card. */
+    private val _zapping = MutableStateFlow<ChannelEntity?>(null)
+    val zapping: StateFlow<ChannelEntity?> = _zapping.asStateFlow()
+    private var zapRun: ZapRun? = null
+    private var zapPresses = 0
+    private var zapJob: Job? = null
+
+    /**
+     * Channel up/down through the list playback started from. Each press shows its channel at once;
+     * only the one they stop on is tuned, so flicking past five channels doesn't open five streams
+     * on an account that may only allow one. Its streams and listings are looked up meanwhile.
+     */
     fun zap(delta: Int) {
-        playJob?.cancel()
-        playJob = scope.launch { step(delta) }
+        scope.launch {
+            zapPresses += delta
+            zapJob?.cancel()
+            zapJob = scope.launch {
+                val run = zapRun ?: ZapRun(scopeIds(zapScope), _state.value.channel?.id).also { zapRun = it }
+                val id = run.move(zapPresses)
+                zapPresses = 0
+                val channel = id?.let { db.channels().get(it) } ?: return@launch
+                _zapping.value = channel
+                val ready = async { prepare(channel) }
+                delay(ZAP_SETTLE_MS)
+                val found = ready.await()
+                playJob?.cancel()
+                pausedLive = null
+                carriedOn = false
+                playJob = scope.launch { play(channel, zapScope, ready = found) }
+            }
+        }
+    }
+
+    /** The run of presses is over: tuned, or something else was chosen. */
+    private fun endZap() {
+        zapJob?.cancel()
+        zapRun = null
+        zapPresses = 0
+        _zapping.value = null
     }
 
     /**
@@ -574,7 +646,7 @@ class PlayerController(
     suspend fun play(target: PlayTarget): Boolean {
         val channel = resolve(target) ?: return false
         withContext(Dispatchers.Main.immediate) {
-            playJob?.cancel()
+            supersede()
             playJob = scope.launch { if ((target as? PlayTarget.Id)?.exact == true) playExact(channel) else play(channel) }
         }
         return true
@@ -584,15 +656,17 @@ class PlayerController(
      * [scope] defaults to favourites (if starred) or the channel's group, e.g. for HA/deep links.
      * [channel] may be a duplicate stream: the row it belongs to plays, starting from that stream.
      */
-    suspend fun play(channel: ChannelEntity, scope: ZapScope? = null, row: ChannelEntity? = null) {
+    suspend fun play(channel: ChannelEntity, scope: ZapScope? = null, row: ChannelEntity? = null, notice: String? = null, ready: Ready? = null) {
+        tunedAt = android.os.SystemClock.elapsedRealtime()
         val primary = row ?: channel.primaryId?.let { db.channels().get(it) } ?: channel
-        zapScope = scope ?: when {
+        follow(scope ?: when {
             primary.favourite -> ZapScope.Favourites
             primary.skyNumber != null -> ZapScope.Sky(null)
             primary.groupTitle != null -> ZapScope.Group(primary.groupTitle)
             else -> ZapScope.All
-        }
-        val list = streamsFor(primary)
+        })
+        val found = ready ?: prepare(primary)
+        val list = found.streams
         Logs.i(TAG, "Tune ${primary.name} (${list.size} stream${if (list.size == 1) "" else "s"})")
         streams = list
         _currentStreams.value = list
@@ -600,11 +674,24 @@ class PlayerController(
         // id (menu, deep link) starts there.
         val start = if (channel.id == primary.id) 0 else list.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
         recovery.tuned(list.size, start)
-        // Look up now/next first so the banner never flashes "No guide data".
-        val (now, next) = programmesFor(primary)
-        playCurrentStream(primary, now, next, notice = null)
+        playCurrentStream(primary, found.now, found.next, notice)
         settings.setLastChannelId(primary.id)
-        settings.pushRecent(primary.id)
+        // "Recently watched" is for channels watched, not every one passed on the way.
+        watchedJob?.cancel()
+        watchedJob = this.scope.launch {
+            delay(WATCHED_MS)
+            if (_state.value.channel?.id == primary.id && streamStarted) settings.pushRecent(primary.id)
+        }
+    }
+
+    /** What's needed to tune a channel: its streams, best first, and what's on (so the card never flashes "No guide data"). */
+    class Ready(val streams: List<ChannelEntity>, val now: ProgrammeEntity?, val next: ProgrammeEntity?)
+
+    private suspend fun prepare(primary: ChannelEntity): Ready = coroutineScope {
+        val listings = async { programmesFor(primary) }
+        val streams = streamsFor(primary)
+        val (now, next) = listings.await()
+        Ready(streams, now, next)
     }
 
     private suspend fun playCurrentStream(
@@ -623,6 +710,7 @@ class PlayerController(
         // BBC iPlayer channels store candidate service ids; fetch a current stream URL each play.
         val uri = if (BbcIplayer.isBbc(stream.streamUrl)) {
             _state.value = state(PlaybackState.BUFFERING)
+            endZap()
             when (val r = withContext(Dispatchers.IO) { bbc.resolve(stream.streamUrl) }) {
                 is BbcIplayer.Resolved.Ok -> r.url
                 is BbcIplayer.Resolved.Failed -> {
@@ -636,6 +724,7 @@ class PlayerController(
         // drive the state. Setting BUFFERING afterwards could overwrite a PLAYING event that
         // already arrived, leaving the status stuck on "buffering" (seen with BBC iPlayer).
         _state.value = state(PlaybackState.BUFFERING)
+        endZap() // the card goes on showing the same channel, now from the state
         withContext(Dispatchers.Main) {
             player.setMediaItem(
                 MediaItem.Builder()
@@ -718,20 +807,25 @@ class PlayerController(
             programme.start > now - channel.archiveDays * 86_400_000L &&
             XtreamClient.timeshiftUrl(channel.streamUrl, programme.start, programme.stop, null) != null
 
-    /** Plays [programme] from the provider's archive (Xtream timeshift). */
     /**
      * Plays [programme] from the provider's archive (Xtream timeshift), starting [offsetMs] into it.
      * Timeshift URLs start on whole minutes, so the offset is rounded down to a minute.
+     * [carryOn]: this is live TV carrying on after a pause, so if it can't, live TV comes back.
      */
-    fun startCatchUp(channel: ChannelEntity, programme: ProgrammeEntity, scope: ZapScope? = null, offsetMs: Long = 0) {
-        playJob?.cancel()
+    fun startCatchUp(
+        channel: ChannelEntity, programme: ProgrammeEntity, scope: ZapScope? = null, offsetMs: Long = 0,
+        notice: String? = null, carryOn: Boolean = false,
+    ) {
+        supersede()
         watchdog?.cancel()
+        watchedJob?.cancel()
+        carriedOn = carryOn
         playJob = this.scope.launch {
             // A merged row's archive may live on one of its other streams.
             val stream = if (channel.streamCount > 1) streamsFor(channel).firstOrNull { it.catchupDays > 0 } ?: channel else channel
             streams = listOf(stream)
             recovery.tuned(1, 0)
-            zapScope = scope ?: zapScope
+            if (scope != null) follow(scope)
             val length = programme.stop - programme.start
             val base = (offsetMs.coerceIn(0, (length - 60_000).coerceAtLeast(0)) / 60_000) * 60_000
             catchupBase = base
@@ -741,7 +835,8 @@ class PlayerController(
                 _state.update { NowPlaying(channel, programme, null, PlaybackState.ERROR, "Catch-up not available", true) }
                 return@launch
             }
-            _state.update { NowPlaying(channel, programme, null, PlaybackState.BUFFERING, catchup = true) }
+            catchupSince = android.os.SystemClock.elapsedRealtime()
+            _state.update { NowPlaying(channel, programme, null, PlaybackState.BUFFERING, catchup = true, notice = notice) }
             withContext(Dispatchers.Main) {
                 player.setMediaItem(MediaItem.Builder().setUri(url).setMediaId("${channel.id}@${programme.start}+$base").build())
                 player.prepare()
@@ -753,6 +848,37 @@ class PlayerController(
 
     /** Where the current catch-up recording started, relative to the programme start. */
     @Volatile private var catchupBase = 0L
+
+    private var catchupSince = 0L
+    private fun catchupPlayed() = android.os.SystemClock.elapsedRealtime() - catchupSince
+    /** The recording on is live TV carrying on after a pause. */
+    private var carriedOn = false
+
+    /** A recording stopped: carry on where it broke off, play what came next, or go back to live. */
+    private fun recordingEnded() {
+        val s = _state.value
+        val channel = s.channel ?: return
+        val programme = s.now ?: return
+        val now = System.currentTimeMillis()
+        val position = catchupBase + player.currentPosition.coerceAtLeast(0)
+        val lost = carriedOn && catchupPlayed() < CATCHUP_WORKING_MS
+        val then = if (lost) AfterRecording.LIVE
+            else afterRecording(position, programme.stop - programme.start, catchupPlayed(), stillOn = programme.stop > now)
+        Logs.i(TAG, "Recording of ${programme.title} stopped at ${position / 60_000} min: $then")
+        when (then) {
+            AfterRecording.RESUME -> startCatchUp(channel, programme, offsetMs = position)
+            AfterRecording.LIVE -> goLive(if (lost) "Couldn't go back to where you paused, so this is live" else "Back to live")
+            AfterRecording.NEXT -> {
+                playJob?.cancel()
+                playJob = scope.launch {
+                    val next = runCatching { db.programmes().window(listOf(channel.epgKey), programme.stop - 60_000, programme.stop + 6 * 3_600_000L) }
+                        .getOrDefault(emptyList()).sortedBy { it.start }.firstOrNull { it.start >= programme.stop - 60_000 }
+                    if (next != null && canCatchUp(channel, next)) startCatchUp(channel, next, notice = "Next: ${next.title}")
+                    else goLive("Back to live")
+                }
+            }
+        }
+    }
 
     /** Playback position within the programme when watching catch-up (ms from its start), else null. */
     suspend fun catchupPosition(): Long? {
@@ -805,9 +931,10 @@ class PlayerController(
     }
 
     /** Back to the live channel from catch-up. */
-    fun goLive() {
+    fun goLive(notice: String? = null) {
         val ch = _state.value.channel ?: return
-        start(ch, zapScope)
+        supersede()
+        playJob = scope.launch { play(ch, zapScope, notice = notice) }
     }
 
     /** The channel [offset] places away in the current zap list (for browsing without tuning). */
@@ -835,10 +962,12 @@ class PlayerController(
 
     /** Flips back to the channel watched before this one. */
     fun previousChannel() {
-        playJob?.cancel()
+        supersede()
         playJob = scope.launch {
             val current = _state.value.channel?.id
             val id = settings.recents().firstOrNull { it != current } ?: return@launch
+            // Flipping between two counts for both, however short the visit.
+            if (current != null) settings.pushRecent(current)
             db.channels().get(id)?.let { play(it, zapScope) }
         }
     }
@@ -854,24 +983,14 @@ class PlayerController(
     /** Current zap scope, so the UI can tune a browsed channel within the same list. */
     val currentScope: ZapScope get() = zapScope
 
-    /** Channel up/down through the list playback started from, wrapping at the ends. */
-    suspend fun step(delta: Int) {
-        val currentId = _state.value.channel?.id
-        val dao = db.channels()
-        val ids = scopeIds(zapScope)
-        if (ids.isEmpty()) return
-        val index = ids.indexOf(currentId)
-        val nextId = ids[if (index < 0) 0 else Math.floorMod(index + delta, ids.size)]
-        dao.get(nextId)?.let { play(it, zapScope) }
-    }
-
     /**
      * Everything on the main thread in one go, with any tune still in flight cancelled first:
      * otherwise a stop racing a start could reset the state while the player went on to play
      * (seen as "playing" with no channel in Home Assistant).
      */
     suspend fun stop() = withContext(Dispatchers.Main.immediate) {
-        playJob?.cancel()
+        supersede()
+        watchedJob?.cancel()
         watchdog?.cancel()
         stallJob?.cancel()
         stableJob?.cancel()
@@ -881,8 +1000,39 @@ class PlayerController(
         _state.value = NowPlaying()
     }
 
-    suspend fun togglePause() = withContext(Dispatchers.Main) {
-        if (player.isPlaying) player.pause() else player.play()
+    /** Live TV on hold: what was on, and when. */
+    private class PausedLive(val channel: ChannelEntity, val programme: ProgrammeEntity?, val at: Long)
+    private var pausedLive: PausedLive? = null
+
+    suspend fun togglePause() = withContext(Dispatchers.Main.immediate) {
+        if (player.playWhenReady && _state.value.state != PlaybackState.ERROR) pause() else resume()
+    }
+
+    suspend fun pause() = withContext(Dispatchers.Main.immediate) {
+        val s = _state.value
+        val channel = s.channel ?: return@withContext
+        if (!player.playWhenReady) return@withContext
+        player.pause()
+        if (!s.catchup) pausedLive = PausedLive(channel, s.now, System.currentTimeMillis())
+    }
+
+    /**
+     * Carries on after a pause. A short one plays on from what the player had stored. After that the
+     * provider has hung up, so a channel with catch-up goes on from its archive, from the minute it
+     * was paused at, and the rest from as far as the stored part goes.
+     */
+    suspend fun resume() = withContext(Dispatchers.Main.immediate) {
+        val s = _state.value
+        val channel = s.channel ?: return@withContext
+        if (s.state == PlaybackState.ERROR) { goLive(); return@withContext }
+        val held = pausedLive
+        pausedLive = null
+        val programme = held?.programme
+        if (held != null && programme != null && !s.catchup && held.channel.id == channel.id &&
+            carryOnFromArchive(System.currentTimeMillis() - held.at, player.isLoading) && canCatchUp(channel, programme)
+        ) {
+            startCatchUp(channel, programme, offsetMs = held.at - programme.start, notice = "Carrying on from where you paused", carryOn = true)
+        } else player.play()
     }
 
     private suspend fun programmesFor(channel: ChannelEntity): Pair<ProgrammeEntity?, ProgrammeEntity?> {
@@ -895,6 +1045,13 @@ class PlayerController(
 
     companion object {
         private const val TAG = "FerryPlayer"
+        /** Video to have in hand before showing a new channel. */
+        private const val START_BUFFER_MS = 800
+        /** Channel up/down tunes once the presses stop for this long. */
+        private const val ZAP_SETTLE_MS = 250L
+        /** On for this long, a channel has been watched. */
+        private const val WATCHED_MS = 20_000L
+        private const val CATCHUP_WORKING_MS = 60_000L
         private const val STALL_TIMEOUT_MS = 12_000L
         /** Buffering this long after the stream was playing counts as a failure. */
         private const val MID_STALL_TIMEOUT_MS = 15_000L

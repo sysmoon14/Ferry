@@ -41,6 +41,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -117,11 +119,14 @@ fun PlayerScreen(onBack: () -> Unit) {
     var browseChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var programmes by remember { mutableStateOf<List<ProgrammeEntity>>(emptyList()) }
     var progIndex by remember { mutableIntStateOf(-1) }        // selected programme on the card
+    var looking by remember { mutableStateOf(false) }          // its programmes are still being read
     var controlsVisible by remember { mutableStateOf(false) }
     var control by remember { mutableStateOf(Control.PLAY_PAUSE) }
     var interaction by remember { mutableIntStateOf(0) }       // bumps reset the auto-hide timer
     var message by remember { mutableStateOf<String?>(null) }  // short hint, e.g. "Not on yet"
     val recents by remember { graph.settings.recents }.collectAsState(initial = emptyList())
+    /** The channel channel up/down has reached; it is tuned once they stop pressing. */
+    val zapping by player.zapping.collectAsState()
     val sleepEnds by graph.sleep.endsAt.collectAsState()
     val reminderList by graph.reminders.reminders.collectAsState()
     // Ticks only while the card is up: it used to redraw the whole player every second.
@@ -136,12 +141,13 @@ fun PlayerScreen(onBack: () -> Unit) {
     fun closeCard() { cardVisible = false; controlsVisible = false; browseOffset = 0; message = null }
 
     // Load the browsed channel and its programmes; select what's on (or the catch-up being watched).
-    LaunchedEffect(cardVisible, browseOffset, state.channel?.id, state.now?.start, state.catchup) {
+    LaunchedEffect(cardVisible, browseOffset, zapping?.id ?: state.channel?.id, state.now?.start, state.catchup) {
         if (!cardVisible) return@LaunchedEffect
-        val ch = player.channelAt(browseOffset) ?: return@LaunchedEffect
+        val ch = zapping ?: player.channelAt(browseOffset) ?: return@LaunchedEffect
+        if (ch.id != browseChannel?.id) { browseChannel = ch; programmes = emptyList(); progIndex = -1; looking = true }
         val list = player.programmesAround(ch)
-        browseChannel = ch
         programmes = list
+        looking = false
         val t = System.currentTimeMillis()
         progIndex = if (browseOffset == 0 && state.catchup && state.now != null) list.indexOfFirst { it.start == state.now!!.start }
             else list.indexOfFirst { it.start <= t && it.stop > t }
@@ -153,6 +159,7 @@ fun PlayerScreen(onBack: () -> Unit) {
         val id = state.channel?.id ?: return@LaunchedEffect
         if (id != lastCardedChannel) { lastCardedChannel = id; openCard() }
     }
+    LaunchedEffect(zapping?.id) { if (zapping != null) { lastCardedChannel = zapping?.id; openCard() } }
     LaunchedEffect(cardVisible, interaction, controlsVisible) {
         if (!cardVisible) return@LaunchedEffect
         delay(if (controlsVisible) 15_000 else 10_000)
@@ -178,14 +185,16 @@ fun PlayerScreen(onBack: () -> Unit) {
 
     // Typed channel number ("4", "40", "401"); tunes after a short pause, like a set-top box.
     var digits by remember { mutableStateOf("") }
+    var noChannel by remember { mutableStateOf("") }
     LaunchedEffect(digits) {
         if (digits.isEmpty()) return@LaunchedEffect
         delay(if (digits.length >= 3) 900 else 1_600)
         val n = digits.toInt()
         // Tune in the screen's scope: clearing [digits] restarts (cancels) this effect.
-        scope.launch { player.play(PlayTarget.Number(n)) }
+        scope.launch { if (!player.play(PlayTarget.Number(n))) noChannel = "No channel $n" }
         digits = ""
     }
+    LaunchedEffect(noChannel) { if (noChannel.isNotEmpty()) { delay(2_000); noChannel = "" } }
     // OK acts on release, so a long press can open the channel menu instead.
     var okLongPressed by remember { mutableStateOf(false) }
 
@@ -270,13 +279,9 @@ fun PlayerScreen(onBack: () -> Unit) {
                     }
                     return@onKeyEvent true
                 }
-                val digit = when (e.key) {
-                    Key.Zero, Key.NumPad0 -> 0; Key.One, Key.NumPad1 -> 1; Key.Two, Key.NumPad2 -> 2
-                    Key.Three, Key.NumPad3 -> 3; Key.Four, Key.NumPad4 -> 4; Key.Five, Key.NumPad5 -> 5
-                    Key.Six, Key.NumPad6 -> 6; Key.Seven, Key.NumPad7 -> 7; Key.Eight, Key.NumPad8 -> 8
-                    Key.Nine, Key.NumPad9 -> 9; else -> null
-                }
+                val digit = e.key.digit()
                 if (digit != null) {
+                    noChannel = ""
                     if (digits.length < 4) digits += digit
                     return@onKeyEvent true
                 }
@@ -340,16 +345,11 @@ fun PlayerScreen(onBack: () -> Unit) {
             StatsOverlay(player, Modifier.align(Alignment.TopStart).padding(40.dp))
         }
 
-        if (digits.isNotEmpty()) {
-            Text(
-                digits,
-                style = MaterialTheme.typography.displayMedium,
-                color = FerryColors.Text,
-                modifier = Modifier.align(Alignment.TopEnd).padding(48.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(FerryColors.Deep.copy(alpha = 0.88f))
-                    .border(BorderStroke(1.dp, FerryColors.Line), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 28.dp, vertical = 6.dp),
-            )
+        NumberBox(digits, noChannel, Modifier.align(Alignment.TopEnd).padding(48.dp))
+
+        // On hold: said large, in the middle, for as long as it is.
+        AnimatedVisibility(state.state == PlaybackState.PAUSED, enter = fadeIn(tween(120)), exit = fadeOut(tween(120)), modifier = Modifier.align(Alignment.Center)) {
+            PausedSign()
         }
 
         if (state.state == PlaybackState.ERROR && !cardVisible) {
@@ -373,7 +373,7 @@ fun PlayerScreen(onBack: () -> Unit) {
                 Text(state.error ?: "unknown error", color = FerryColors.Muted, style = MaterialTheme.typography.bodyMedium,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 Spacer(Modifier.height(14.dp))
-                Hint(if (state.catchup) "OK  options   ·   Back  guide" else "▲ ▼  another channel   ·   Back  guide")
+                Hint(if (state.catchup) "Play  live   ·   Back  guide" else "▲ ▼  another channel   ·   Back  guide")
             }
         }
 
@@ -393,7 +393,8 @@ fun PlayerScreen(onBack: () -> Unit) {
                 watchingSelected = watchingSelected,
                 catchup = state.catchup,
                 catchupPos = catchupPos,
-                buffering = isCurrent && state.state == PlaybackState.BUFFERING,
+                buffering = isCurrent && (zapping != null || state.state == PlaybackState.BUFFERING),
+                looking = looking,
                 paused = isCurrent && state.state == PlaybackState.PAUSED,
                 streamLabels = listOfNotNull(
                     if (isCurrent && state.streamCount > 1) state.stream?.let { StreamQuality.parse(it.name).label } else null,
@@ -442,6 +443,7 @@ private fun InfoCard(
     catchup: Boolean,
     catchupPos: Long?,
     buffering: Boolean,
+    looking: Boolean,
     paused: Boolean,
     streamLabels: List<String>,
     notice: String?,
@@ -509,7 +511,7 @@ private fun InfoCard(
         Spacer(Modifier.height(14.dp))
 
         if (p == null) {
-            Text("No guide data for this channel", style = MaterialTheme.typography.titleLarge, color = FerryColors.Muted)
+            Text(if (looking) "" else "No guide data for this channel", style = MaterialTheme.typography.titleLarge, color = FerryColors.Muted)
         } else {
             // Neighbouring programmes: ◀ previous · selected · next ▶
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -646,6 +648,42 @@ private fun ControlButton(
             style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false,
         )
     }
+}
+
+/** Two bars on a dark plate, the same sign Harbour's player uses. */
+@Composable
+private fun PausedSign() {
+    androidx.compose.foundation.Canvas(Modifier.size(95.dp).semantics { contentDescription = "Paused" }) {
+        drawCircle(Color.Black.copy(alpha = 0.72f))
+        drawCircle(Color.White.copy(alpha = 0.5f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()), radius = size.minDimension / 2 - 0.75.dp.toPx())
+        val bar = androidx.compose.ui.geometry.Size(9.dp.toPx(), 32.dp.toPx())
+        for (x in listOf(-14.dp, 5.dp)) drawRoundRect(
+            FerryColors.Text, androidx.compose.ui.geometry.Offset(center.x + x.toPx(), center.y - bar.height / 2), bar,
+            androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()),
+        )
+    }
+}
+
+/** The channel number being typed, or that there isn't one ([none]). */
+@Composable
+internal fun NumberBox(digits: String, none: String, modifier: Modifier = Modifier) {
+    if (digits.isEmpty() && none.isEmpty()) return
+    Text(
+        digits.ifEmpty { none },
+        style = if (digits.isEmpty()) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displayMedium,
+        color = FerryColors.Text,
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).background(FerryColors.Deep.copy(alpha = 0.88f))
+            .border(BorderStroke(1.dp, FerryColors.Line), RoundedCornerShape(16.dp))
+            .padding(horizontal = 28.dp, vertical = if (digits.isEmpty()) 14.dp else 6.dp),
+    )
+}
+
+/** The digit on a number key, or null for any other key. */
+internal fun Key.digit(): Int? = when (this) {
+    Key.Zero, Key.NumPad0 -> 0; Key.One, Key.NumPad1 -> 1; Key.Two, Key.NumPad2 -> 2
+    Key.Three, Key.NumPad3 -> 3; Key.Four, Key.NumPad4 -> 4; Key.Five, Key.NumPad5 -> 5
+    Key.Six, Key.NumPad6 -> 6; Key.Seven, Key.NumPad7 -> 7; Key.Eight, Key.NumPad8 -> 8
+    Key.Nine, Key.NumPad9 -> 9; else -> null
 }
 
 private fun sameDay(a: Long, b: Long): Boolean {

@@ -82,6 +82,10 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE hidden = 0 AND number = :number ORDER BY primaryId IS NOT NULL, favourite DESC LIMIT 1")
     suspend fun byNumber(number: Int): ChannelEntity?
 
+    /** The channel the lists show as [number] (see [shownNumber]). */
+    @Query("SELECT * FROM channels WHERE hidden = 0 AND COALESCE(skyNumber, number, position + 1) = :number ORDER BY skyNumber IS NULL, primaryId IS NOT NULL, number IS NULL, favourite DESC LIMIT 1")
+    suspend fun byShownNumber(number: Int): ChannelEntity?
+
     @Query("SELECT * FROM channels WHERE hidden = 0 AND primaryId IS NULL ORDER BY $LIST_ORDER LIMIT 1 OFFSET :offset")
     suspend fun atPosition(offset: Int): ChannelEntity?
 
@@ -184,9 +188,9 @@ interface ChannelDao {
     @Query("UPDATE channels SET skyNumber = :number, skySection = :section WHERE id = :id")
     suspend fun setSky(id: String, number: Int, section: String)
 
-    /** Sky sections that have channels, in Sky's order (by their lowest number). */
-    @Query("SELECT skySection FROM channels WHERE skyNumber IS NOT NULL AND hidden = 0 AND primaryId IS NULL GROUP BY skySection ORDER BY MIN(skyNumber)")
-    fun observeSkySections(): Flow<List<String>>
+    /** Sky sections that have channels and how many, in Sky's order (by their lowest number). */
+    @Query("SELECT skySection AS name, COUNT(*) AS count FROM channels WHERE skyNumber IS NOT NULL AND skySection IS NOT NULL AND hidden = 0 AND primaryId IS NULL GROUP BY skySection ORDER BY MIN(skyNumber)")
+    fun observeSkySections(): Flow<List<GroupSummary>>
 
     @Query("SELECT * FROM channels WHERE skySection = :section AND hidden = 0 AND primaryId IS NULL ORDER BY skyNumber")
     fun observeSkySection(section: String): Flow<List<ChannelEntity>>
@@ -285,6 +289,10 @@ interface ProgrammeDao {
     /** Current + upcoming programmes for a channel. First row is "now" if start <= now. */
     @Query("SELECT * FROM programmes WHERE channelKey = :key AND stop > :now ORDER BY start LIMIT :limit")
     suspend fun upcoming(key: String, now: Long, limit: Int = 2): List<ProgrammeEntity>
+
+    /** When the listings run out. */
+    @Query("SELECT MAX(stop) FROM programmes")
+    suspend fun lastStop(): Long?
 
     @Query("SELECT * FROM programmes WHERE channelKey IN (:keys) AND stop > :from AND start < :until ORDER BY channelKey, start")
     suspend fun window(keys: List<String>, from: Long, until: Long): List<ProgrammeEntity>

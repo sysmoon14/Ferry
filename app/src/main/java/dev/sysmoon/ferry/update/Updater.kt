@@ -144,6 +144,14 @@ class Updater(
                 showConfirm(it, r)
             }
             PackageInstaller.STATUS_SUCCESS -> _state.value = UpdateState.Idle // the process is replaced anyway
+            PackageInstaller.STATUS_FAILURE_INVALID.takeIf { withProfile != null } -> {
+                // It may only be the start-up profile it didn't like: once more without.
+                val apk = withProfile!!
+                Logs.w(TAG, "Install refused with a start-up profile ($message), trying without")
+                scope.launch(Dispatchers.IO) {
+                    runCatching { startInstall(apk, null) }.onFailure { _state.value = UpdateState.Failed(it.message ?: "install failed", r) }
+                }
+            }
             else -> _state.value = UpdateState.Failed(
                 if (status == PackageInstaller.STATUS_FAILURE_ABORTED) "the update was cancelled" else (message ?: "install failed ($status)"),
                 r,
@@ -215,7 +223,11 @@ class Updater(
         out
     }
 
-    private fun startInstall(apk: File) {
+    /** What was handed over with a start-up profile. If Android won't have it with, it will without. */
+    private var withProfile: File? = null
+
+    private fun startInstall(apk: File, profile: ByteArray? = startUpProfile(apk)) {
+        withProfile = apk.takeIf { profile != null }
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -233,6 +245,7 @@ class Updater(
                     session.fsync(out)
                 }
             }
+            if (profile != null) session.openWrite("ferry.dm", 0, profile.size.toLong()).use { out -> out.write(profile); session.fsync(out) }
             val intent = Intent(context, InstallResultReceiver::class.java)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
@@ -247,6 +260,27 @@ class Updater(
         private const val CHECK_EVERY_MS = 30 * 60_000L
 
         private val json = Json { ignoreUnknownKeys = true }
+
+        /**
+         * What Android should make ready as it installs [apk], which the Play Store would send along.
+         * Without it a new version is slower until Android gets round to it some night soon. It is in
+         * the APK already, as part of the build; newer Androids want it another way.
+         */
+        private fun startUpProfile(apk: File): ByteArray? =
+            if (Build.VERSION.SDK_INT !in Build.VERSION_CODES.P..Build.VERSION_CODES.R) null
+            else runCatching { packProfile(apk) }.onFailure { Logs.w(TAG, "No start-up profile", it) }.getOrNull()
+
+        /** The profile inside [apk], packed the way Android 9 to 11 likes to be handed it; null if there isn't one. */
+        fun packProfile(apk: File): ByteArray? = java.util.zip.ZipFile(apk).use { z ->
+            val entry = z.getEntry("assets/dexopt/baseline.prof") ?: return null
+            val out = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use { o ->
+                o.putNextEntry(java.util.zip.ZipEntry("primary.prof"))
+                z.getInputStream(entry).use { it.copyTo(o) }
+                o.closeEntry()
+            }
+            out.toByteArray()
+        }
 
         /** Parses GitHub's release JSON; null if it has no ferry.apk. */
         fun parseRelease(body: String): Release? {

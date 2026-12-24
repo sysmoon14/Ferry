@@ -68,6 +68,17 @@ import androidx.tv.material3.NavigationDrawerItem
 import androidx.tv.material3.NavigationDrawerItemDefaults
 import androidx.tv.material3.NavigationDrawerScope
 import androidx.tv.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.State
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.util.lerp
 import dev.sysmoon.ferry.data.ChannelEntity
 import dev.sysmoon.ferry.data.displayName
 import dev.sysmoon.ferry.data.epgKey
@@ -109,6 +120,8 @@ sealed interface GuideFocus {
     data object Top : GuideFocus
     /** A particular channel (the one playing, coming back from the player). */
     data class Channel(val id: String) : GuideFocus
+    /** Wherever the highlight was left. */
+    data object Stay : GuideFocus
     /** This channel if the list has it (the one last watched), otherwise the first. */
     data class Near(val id: String?) : GuideFocus
 }
@@ -149,8 +162,9 @@ private fun MenuItem.section() = when (this) {
 private val RAIL_WIDTH = 236.dp
 /** Longest a link waits for the channels before the menu opens after all. */
 private const val LANDING_MS = 6_000L
-/** Width of the collapsed nav rail: its 56dp icon items plus 12dp padding each side. */
+/** Width of the collapsed main menu: its 56dp icon items plus 12dp padding each side. */
 private val NAV_COLLAPSED = 80.dp
+private val NAV_OPEN = 256.dp
 
 @Composable
 fun GuideScreen(
@@ -188,14 +202,14 @@ fun GuideScreen(
     // Null until read. Which list this is depends on them, and the wrong one mustn't show first: a jump
     // to a channel landed in it, and lost its place when the right one came.
     val skyChosen by remember { graph.settings.skyLayout }.collectAsState(initial = null as Boolean?)
-    val skyFound by remember { dao.observeSkySections().catch { emit(emptyList()) } }.collectAsState(initial = null as List<String>?)
+    val skyFound by remember { dao.observeSkySections().catch { emit(emptyList()) } }.collectAsState(initial = null as List<dev.sysmoon.ferry.data.GroupSummary>?)
     val settled = skyChosen != null && skyFound != null
     val skyLayout = skyChosen == true
-    val skySections = skyFound.orEmpty()
+    val skyCounts = remember(skyFound) { skyFound.orEmpty().associate { it.name to it.count } }
+    val skySections = skyCounts.keys
     val skyExtras by remember { graph.settings.skyExtraGroups }.collectAsState(initial = emptySet())
     val sky = skyLayout && skySections.isNotEmpty()
     val railGroups = if (sky) groups.filter { it in skyExtras } else groups
-    val nowPlaying by graph.player.state.collectAsState()
     val recents by remember { graph.settings.recents }.collectAsState(initial = emptyList())
 
     val gridView = section != Section.LIST
@@ -244,10 +258,11 @@ fun GuideScreen(
         effective.startsWith(SKY_PREFIX) -> ZapScope.Sky(effective.removePrefix(SKY_PREFIX))
         else -> ZapScope.Group(effective)
     }
-    // Long-press menu (favourite + stream picker) for this channel, if open.
+    // Long-press menu (favourite + stream picker) for this channel, if open, and the evenings it can jump to.
     var menuFor by remember { mutableStateOf<ChannelEntity?>(null) }
+    var menuJumps by remember { mutableStateOf(emptyList<Pair<String, () -> Unit>>()) }
     var hiddenSignal by remember { mutableIntStateOf(0) }
-    menuFor?.let { ChannelMenu(it, zapScope, onDismiss = { menuFor = null }, onPlayed = onOpenPlayer, onHidden = { hiddenSignal++ }) }
+    menuFor?.let { ChannelMenu(it, zapScope, onDismiss = { menuFor = null }, onPlayed = onOpenPlayer, onHidden = { hiddenSignal++ }, jumps = menuJumps) }
 
     // Where focus goes when it moves into the channels. Every way in names its target: picking a
     // group starts at the top; coming back from the player lands on the playing channel. Nothing
@@ -273,7 +288,7 @@ fun GuideScreen(
         Section.LIST -> MenuItem.LIST
     }
 
-    // Three levels: the main menu (a rail that opens out while it has focus), then (TV Guide and
+    // Three levels: the main menu (which opens out while it has focus), then (TV Guide and
     // Channels) the group list, then the channels. Back walks back up; Back in the main menu
     // leaves the app.
     val railState = rememberLazyListState()
@@ -314,8 +329,8 @@ fun GuideScreen(
     }
     /** Back (or Left at the edge) from the channels. */
     val backFromContent: () -> Unit = { if (hasRail) focusRail() else focusMenu() }
-    // A hidden channel's row vanishes under the focus: put it back on the list (or the group list).
-    LaunchedEffect(hiddenSignal) { if (hiddenSignal > 0) focusContent(GuideFocus.Top, !hasRail, effective) }
+    // A hidden channel's row vanishes under the focus: put it back on the list. (The grid keeps its own place.)
+    LaunchedEffect(hiddenSignal) { if (hiddenSignal > 0 && !gridView) focusContent(GuideFocus.Top, !hasRail, effective) }
     /**
      * A focus request found nothing to land on. Focus hasn't moved, so there's nothing to undo:
      * from the group list you simply stay on the group (the empty message shows beside it); from
@@ -374,7 +389,7 @@ fun GuideScreen(
         if (shown.isEmpty()) { delay(1_500); if (shown.isEmpty()) { doneRequest = r.n; focusFailed(r) }; return@LaunchedEffect }
         doneRequest = r.n
         val index = when (val t = r.target) {
-            GuideFocus.Top -> 0
+            GuideFocus.Top, GuideFocus.Stay -> 0
             is GuideFocus.Channel -> shown.indexOfFirst { it.id == t.id }
             is GuideFocus.Near -> shown.indexOfFirst { it.id == t.id }.coerceAtLeast(0)
         }
@@ -390,93 +405,29 @@ fun GuideScreen(
         if (!focused && r.target is GuideFocus.Channel) backFromContent()
     }
 
-    // The drawer opens itself when it sees focus arrive, but it ignores focus changes until its
-    // own first effect has run. Focus given by the system at launch could land in the menu before
-    // that, leaving the menu focused but collapsed. So the open state is set here, from focus.
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     var menuFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(menuFocused, landing) {
-        drawerState.setValue(if (menuFocused && !landing) DrawerValue.Open else DrawerValue.Closed)
-    }
-    ModalNavigationDrawer(
-        modifier = Modifier.fillMaxSize().background(FerryColors.Deep),
-        drawerState = drawerState,
-        drawerContent = { drawerValue ->
-            NavRail(
-                open = drawerValue == DrawerValue.Open,
-                current = currentMenuItem,
-                menuFocus = menuFocus,
-                reachable = !landing,
-                onFocus = { menuFocused = it },
-                onEnter = ::enter,
-            )
-        },
-    ) {
-        // The drawer overlays the content (it doesn't push it), so leave its collapsed width clear.
-        Row(Modifier.fillMaxSize().padding(start = NAV_COLLAPSED + 20.dp, end = 32.dp, top = 14.dp, bottom = 10.dp)) {
-            // Group list (TV Guide and Channels)
-            AnimatedVisibility(
-                visible = level == Level.RAIL && hasRail,
-                enter = expandHorizontally(tween(220)) + fadeIn(tween(220)),
-                exit = shrinkHorizontally(tween(180)) + fadeOut(tween(120)),
-            ) {
-                Row {
-                    Column(Modifier.width(RAIL_WIDTH).fillMaxHeight().onFocusChanged { railFocused = it.hasFocus }) {
-                        Text(
-                            currentMenuItem.label,
-                            style = MaterialTheme.typography.headlineSmall,
-                            maxLines = 1,
-                            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 14.dp),
-                        )
-                        LazyColumn(
-                            Modifier.weight(1f).focusRestorer(),
-                            state = railState,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
-                        ) {
-                            items(rail, key = { it.key }) { entry ->
-                                val isSelected = entry.key == effective
-                                ListItem(
-                                    modifier = if (isSelected) Modifier.focusRequester(railFocus) else Modifier,
-                                    selected = isSelected,
-                                    onClick = { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) },
-                                    leadingContent = if (entry.icon != null) ({ Icon(entry.icon, null, modifier = Modifier.size(20.dp)) }) else null,
-                                    headlineContent = {
-                                        Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                                    },
-                                    trailingContent = {
-                                        // How many channels the group holds, so a 4-channel group and a 400-channel one look different.
-                                        val count = when (entry.key) {
-                                            ALL -> total.takeIf { it > 0 }
-                                            RECENT -> null
-                                            else -> groupCounts[entry.key]
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (count != null) Text("%,d".format(count), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                            if (isSelected) Icon(FerryIcons.ChevronRight, null, tint = FerryColors.Gold, modifier = Modifier.padding(start = 6.dp).size(20.dp))
-                                        }
-                                    },
-                                    colors = ferryListItemColors(),
-                                    border = ferryListItemBorder(),
-                                    shape = ferryListItemShape(),
-                                    scale = ferryListItemScale(),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(24.dp))
-                }
-            }
-
+    // The group list slides over from the left and the channels move along to make room. They are
+    // laid out once, at their full width, and only drawn further over: giving them a new width on
+    // every frame of the slide is what used to make it stutter.
+    val railOpen = level == Level.RAIL && hasRail
+    val railShown = animateFloatAsState(if (railOpen) 1f else 0f, tween(200), label = "groups")
+    // Built once the first screen has settled, so opening it later is only a slide.
+    var railBuilt by remember { mutableStateOf(false) }
+    LaunchedEffect(railOpen) { if (!railOpen) delay(1_200); railBuilt = true }
+    val miniShowing = playingId != null
+    Box(Modifier.fillMaxSize().background(FerryColors.Deep)) {
+        // The menu overlays the content (it doesn't push it), so leave its collapsed width clear.
+        Box(Modifier.fillMaxSize().padding(start = NAV_COLLAPSED + 20.dp, end = 32.dp, top = 14.dp, bottom = 10.dp)) {
             // Channels
             Column(
-                Modifier.weight(1f).fillMaxHeight()
+                Modifier.fillMaxSize()
+                    .graphicsLayer { translationX = railShown.value * (RAIL_WIDTH + 24.dp).toPx() }
                     .onFocusChanged { channelsFocused = it.hasFocus }
                     .focusGroup()
             ) {
-                // Leave room on the right for the corner mini player when a stream is playing.
+                // Leave room on the right for the clock, and the corner mini player when a stream is playing.
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 10.dp, end = if (nowPlaying.channel != null) MINI_CLEARANCE else 0.dp),
+                    Modifier.fillMaxWidth().height(40.dp).padding(start = 4.dp, bottom = 10.dp, end = 72.dp + if (miniShowing) MINI_CLEARANCE else 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -491,15 +442,17 @@ fun GuideScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (effective == ALL && !sky && total > GUIDE_LIMIT) {
+                    if (effective == ALL && !sky && total > GUIDE_LIMIT) Row(
+                        Modifier.graphicsLayer { alpha = 1f - railShown.value }, verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Spacer(Modifier.width(14.dp))
                         Tag("first $GUIDE_LIMIT of $total", FerryColors.Muted, filled = false)
                         Spacer(Modifier.width(10.dp))
-                        Text("Pick a group, or use Search, for the rest", color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        Text("Pick a group, or use Search, for the rest", color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.weight(1f))
-                    Clock()
                 }
+                // A message sits in the middle of the room there is, which it can be moved to in one go.
+                val besideRail = Modifier.padding(end = if (railOpen) RAIL_WIDTH + 24.dp else 0.dp)
                 if (effective == PROVIDER) {
                     ProviderBrowser(
                         active = active,
@@ -516,29 +469,30 @@ fun GuideScreen(
                         EmptyMessage(
                             FerryIcons.StarOutline, "No favourites yet",
                             "Hold OK on any channel in the TV Guide or Channels to add it here.",
-                            Modifier.weight(1f).fillMaxWidth(),
+                            Modifier.weight(1f).fillMaxWidth().then(besideRail),
                         )
                     } else {
                         EmptyMessage(
                             FerryIcons.Tv, "No channels yet",
                             "Open Settings, scan the code with your phone and add a playlist from there.",
-                            Modifier.weight(1f).fillMaxWidth(),
+                            Modifier.weight(1f).fillMaxWidth().then(besideRail),
                         )
                     }
                 } else if (gridView) key(effective) {
                     GuideGrid(
                         channels = shown,
                         zap = zapScope,
-                        playingId = playingId,
                         active = active,
+                        miniShowing = miniShowing,
                         focusRequest = focusRequest,
                         groupKey = effective,
                         onFocusFailed = focusFailed,
-                        wantsFocus = active && level == Level.CONTENT,
                         onOpenPlayer = onOpenPlayer,
-                        onMenu = { menuFor = it },
+                        onMenu = { ch, jumps -> menuJumps = jumps; menuFor = ch },
+                        onRemind = { ch, p -> scope.launch { graph.reminders.toggle(ch, p) } },
                         onBackToGroups = backFromContent,
                         modifier = Modifier.weight(1f),
+                        detailAlpha = { 1f - railShown.value },
                     )
                 } else {
                     LazyColumn(
@@ -551,9 +505,9 @@ fun GuideScreen(
                             ChannelRow(
                                 channel = channel,
                                 nowMs = listNow,
-                                playing = nowPlaying.channel?.id == channel.id,
+                                playing = playingId == channel.id,
                                 modifier = if (channel.id == listTargetId) Modifier.focusRequester(listTargetFocus) else Modifier,
-                                onLongClick = { menuFor = channel },
+                                onLongClick = { menuJumps = emptyList(); menuFor = channel },
                                 onClick = {
                                     // Zapping follows the list you started from, not the provider's group.
                                     graph.player.start(channel, zapScope)
@@ -564,68 +518,145 @@ fun GuideScreen(
                     }
                 }
             }
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = if (miniShowing) MINI_CLEARANCE else 0.dp)) { Clock() }
+
+            // Group list (TV Guide and Channels)
+            if (hasRail && (railBuilt || railOpen)) Column(
+                Modifier.width(RAIL_WIDTH).fillMaxHeight()
+                    .graphicsLayer { alpha = railShown.value; translationX = (railShown.value - 1f) * 24.dp.toPx() }
+                    .focusProperties { canFocus = railOpen }
+                    .onFocusChanged { railFocused = it.hasFocus }
+                    .focusGroup(),
+            ) {
+                Text(
+                    currentMenuItem.label,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 14.dp),
+                )
+                LazyColumn(
+                    Modifier.weight(1f),
+                    state = railState,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+                ) {
+                    items(rail, key = { it.key }) { entry ->
+                        val isSelected = entry.key == effective
+                        ListItem(
+                            modifier = (if (isSelected) Modifier.focusRequester(railFocus) else Modifier)
+                                // Right goes into the group, like OK.
+                                .onPreviewKeyEvent { e ->
+                                    if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                                    if (e.type == KeyEventType.KeyDown) {
+                                        if (isSelected) focusContent(GuideFocus.Stay, false, entry.key)
+                                        else { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) }
+                                    }
+                                    true
+                                },
+                            selected = isSelected,
+                            onClick = { onSelect(entry.key); focusContent(GuideFocus.Top, false, entry.key) },
+                            leadingContent = if (entry.icon != null) ({ Icon(entry.icon, null, modifier = Modifier.size(20.dp)) }) else null,
+                            headlineContent = {
+                                Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                            },
+                            trailingContent = {
+                                // How many channels the group holds, so a 4-channel group and a 400-channel one look different.
+                                val count = when {
+                                    entry.key == ALL -> (if (sky) skyCounts.values.sum() else total).takeIf { it > 0 }
+                                    entry.key.startsWith(SKY_PREFIX) -> skyCounts[entry.key.removePrefix(SKY_PREFIX)]
+                                    else -> groupCounts[entry.key]
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (count != null) Text("%,d".format(count), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    if (isSelected) Icon(FerryIcons.ChevronRight, null, tint = FerryColors.Gold, modifier = Modifier.padding(start = 6.dp).size(20.dp))
+                                }
+                            },
+                            colors = ferryListItemColors(),
+                            border = ferryListItemBorder(),
+                            shape = ferryListItemShape(),
+                            scale = ferryListItemScale(),
+                        )
+                    }
+                }
+            }
         }
+        NavRail(
+            open = menuFocused && !landing,
+            current = currentMenuItem,
+            menuFocus = menuFocus,
+            reachable = !landing,
+            onFocus = { menuFocused = it },
+            onEnter = ::enter,
+        )
     }
 }
 
 /**
  * The main menu: a rail of icons that opens out to show labels while it has focus (and dims
- * what's behind it), like the side menu of any streaming app.
+ * what's behind it), like the side menu of any streaming app. It is laid out open and only drawn
+ * narrower, so opening it is a few rectangles a frame.
  */
 @Composable
-private fun NavigationDrawerScope.NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester, reachable: Boolean, onFocus: (Boolean) -> Unit, onEnter: (MenuItem) -> Unit) {
+private fun NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester, reachable: Boolean, onFocus: (Boolean) -> Unit, onEnter: (MenuItem) -> Unit) {
+    val shown = animateFloatAsState(if (open) 1f else 0f, tween(200), label = "menu")
+    Box(Modifier.fillMaxSize().drawBehind {
+        if (shown.value > 0f) drawRect(Color.Black.copy(alpha = 0.5f * shown.value))
+        drawRect(FerryColors.Deep, size = Size(lerp(NAV_COLLAPSED.toPx(), NAV_OPEN.toPx(), shown.value), size.height))
+    })
     Column(
         Modifier
             .onFocusChanged { onFocus(it.hasFocus) }
             .focusProperties { canFocus = reachable }
+            .focusGroup()
             .fillMaxHeight()
-            .background(FerryColors.Deep)
             .padding(horizontal = 12.dp, vertical = 16.dp),
     ) {
         // Brand
         Row(Modifier.height(56.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(BrandMark, "Ferry", tint = Color.Unspecified, modifier = Modifier.size(40.dp))
-            AnimatedVisibility(visible = open, enter = fadeIn(tween(200)) + expandHorizontally(tween(200)), exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160))) {
-                Text("Ferry", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 14.dp), maxLines = 1, softWrap = false)
-            }
+            Text(
+                "Ferry", style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false,
+                modifier = Modifier.padding(start = 14.dp).graphicsLayer { alpha = shown.value },
+            )
         }
         Spacer(Modifier.height(20.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MenuItem.entries.forEach { item ->
-                val isCurrent = item == current
-                NavigationDrawerItem(
-                    selected = isCurrent,
-                    onClick = { onEnter(item) },
-                    modifier = (if (isCurrent) Modifier.focusRequester(menuFocus) else Modifier)
-                        .onPreviewKeyEvent { e ->
-                            // Right goes into the item, like OK.
-                            if (e.key == Key.DirectionRight) {
-                                if (e.type == KeyEventType.KeyDown) onEnter(item)
-                                true
-                            } else false
-                        },
-                    leadingContent = { Icon(item.icon, null, modifier = Modifier.size(24.dp)) },
-                    shape = NavigationDrawerItemDefaults.shape(shape = RoundedCornerShape(14.dp)),
-                    colors = NavigationDrawerItemDefaults.colors(
-                        containerColor = Color.Transparent,
-                        contentColor = FerryColors.Muted,
-                        inactiveContentColor = FerryColors.Muted,
-                        focusedContainerColor = FerryColors.Gold,
-                        focusedContentColor = FerryColors.Deep,
-                        pressedContainerColor = FerryColors.Gold,
-                        pressedContentColor = FerryColors.Deep,
-                        selectedContainerColor = Color.Transparent,
-                        selectedContentColor = FerryColors.Gold,
-                        focusedSelectedContainerColor = FerryColors.Gold,
-                        focusedSelectedContentColor = FerryColors.Deep,
-                        pressedSelectedContainerColor = FerryColors.Gold,
-                        pressedSelectedContentColor = FerryColors.Deep,
-                    ),
-                ) {
-                    Text(item.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-                }
+                NavItem(item, item == current, shown, if (item == current) Modifier.focusRequester(menuFocus) else Modifier) { onEnter(item) }
             }
         }
+    }
+}
+
+private val NAV_ITEM = 56.dp
+
+@Composable
+private fun NavItem(item: MenuItem, current: Boolean, shown: State<Float>, modifier: Modifier, onEnter: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val ink = if (focused) FerryColors.Deep else if (current) FerryColors.Gold else FerryColors.Muted
+    Row(
+        modifier.width(NAV_OPEN - 24.dp).height(NAV_ITEM)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { e ->
+                // Right goes into the item, like OK.
+                if (e.key == Key.DirectionRight) {
+                    if (e.type == KeyEventType.KeyDown) onEnter()
+                    true
+                } else false
+            }
+            .drawBehind {
+                if (focused) drawRoundRect(FerryColors.Gold, size = Size(lerp(NAV_ITEM.toPx(), size.width, shown.value), size.height), cornerRadius = CornerRadius(14.dp.toPx()))
+            }
+            .semantics { selected = current }
+            .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = onEnter)
+            .padding(start = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(item.icon, null, tint = ink, modifier = Modifier.size(24.dp))
+        Text(
+            item.label, color = ink, style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false,
+            modifier = Modifier.padding(start = 16.dp).graphicsLayer { alpha = shown.value },
+        )
     }
 }
 

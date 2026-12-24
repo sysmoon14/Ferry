@@ -1,0 +1,10 @@
+# What Android should make ready when Ferry is installed, instead of over the next few nights: all of
+# Ferry, and the parts of others it leans on to open and to play. See Updater.startUpProfile.
+Ldev/sysmoon/ferry/**;
+HSPLdev/sysmoon/ferry/**->**(**)**
+Landroidx/media3/**;
+HSPLandroidx/media3/**->**(**)**
+Lkotlin/**;
+HSPLkotlin/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlinx/coroutines/**->**(**)**

@@ -57,6 +57,7 @@ class AppGraph(val context: Context) {
     val sky = SkyLineup(http, context.filesDir)
     val repository = ChannelRepository(db, http, settings, bbc, sky, context.cacheDir)
     val player = PlayerController(context, db, settings, scope, bbc)
+    val mediaControls = dev.sysmoon.ferry.player.MediaControls(context, player, scope)
     val commands = RemoteCommands(this)
     val reminders = dev.sysmoon.ferry.data.ReminderManager(settings, scope)
     val sleep = dev.sysmoon.ferry.player.SleepTimer(scope) { player.stop() }

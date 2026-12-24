@@ -51,7 +51,7 @@ import kotlinx.coroutines.launch
 import androidx.tv.material3.Button
 import dev.sysmoon.ferry.player.Zoom
 
-private enum class Picker { AUDIO, SUBTITLES, PICTURE, HIDE }
+private enum class Picker { AUDIO, SUBTITLES, PICTURE, EVENING, HIDE }
 
 /**
  * Long-press / Options menu for a channel: favourite and hide, then — while it's the channel
@@ -67,6 +67,8 @@ fun ChannelMenu(
     onPlayed: () -> Unit,
     /** Called after the channel was hidden, e.g. so the guide moves on. */
     onHidden: () -> Unit = {},
+    /** From the guide: the evenings it can go to. */
+    jumps: List<Pair<String, () -> Unit>> = emptyList(),
 ) {
     val graph = LocalContext.current.graph
     val scope = rememberCoroutineScope()
@@ -146,6 +148,9 @@ fun ChannelMenu(
                     ) {
                         scope.launch { graph.db.channels().setFavourite(primaryId, !primary.favourite); onDismiss() }
                     }
+                }
+                if (jumps.isNotEmpty()) item("jump") {
+                    MenuRow(FerryIcons.Forward, "Go to an evening", jumps.take(2).joinToString(", ") { it.first } + if (jumps.size > 2) "…" else "") { picker = Picker.EVENING }
                 }
                 if (isPlaying) {
                     if (audio.size > 1) item("audio") {
@@ -238,6 +243,17 @@ fun ChannelMenu(
                             trailingContent = if (z == zoom) ({ Icon(FerryIcons.Check, null, tint = FerryColors.Gold, modifier = Modifier.size(20.dp)) }) else null,
                             modifier = if (z == zoom) Modifier.focusRequester(first) else Modifier,
                         )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Hint("Back  menu")
+            }
+            Picker.EVENING -> {
+                Text("GO TO", color = FerryColors.Muted, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    jumps.forEachIndexed { i, (name, go) ->
+                        MenuRow(FerryIcons.Forward, name, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { go(); onDismiss() }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
