@@ -125,16 +125,25 @@ class BbcIplayer(private val http: OkHttpClient) {
         return Resolved.Failed("No HLS stream offered for $service")
     }
 
+    /** [incomplete] are the guide keys with a day that couldn't be fetched, [error] why the last one failed. */
+    class Schedules(val programmes: List<ProgrammeEntity>, val incomplete: Set<String>, val error: String?)
+
     /** Today's and tomorrow's schedule for each channel, as programmes keyed by the channel's EPG id. */
-    fun schedules(region: String, sourceId: Long): List<ProgrammeEntity> {
+    fun schedules(region: String, sourceId: Long): Schedules {
         val today = LocalDate.now(ZoneId.of("Europe/London"))
-        return lineup(region).flatMap { ch ->
+        val incomplete = HashSet<String>()
+        var error: String? = null
+        val programmes = lineup(region).flatMap { ch ->
             listOf(today, today.plusDays(1)).flatMap { day ->
-                runCatching { schedule(ch, day, sourceId) }
-                    .onFailure { Logs.w(TAG, "Schedule failed for ${ch.scheduleId} $day: ${it.message}") }
-                    .getOrDefault(emptyList())
+                runCatching { schedule(ch, day, sourceId) }.getOrElse {
+                    Logs.w(TAG, "Schedule failed for ${ch.scheduleId} $day: ${it.message}")
+                    incomplete += EPG_PREFIX + ch.key
+                    error = it.message ?: it.javaClass.simpleName
+                    emptyList()
+                }
             }
         }
+        return Schedules(programmes, incomplete, error)
     }
 
     private fun schedule(ch: BbcChannel, day: LocalDate, sourceId: Long): List<ProgrammeEntity> {

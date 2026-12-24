@@ -46,8 +46,8 @@ class FerryApp : Application(), coil.ImageLoaderFactory {
 class AppGraph(val context: Context) {
     /** Background work. An exception that escapes a job is recorded by [CrashGuard], not fatal. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashGuard.handler)
-    val db = FerryDatabase.create(context)
     val settings = Settings(context)
+    val db = FerryDatabase.create(context) { settings.hiddenGroups() }
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)

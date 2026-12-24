@@ -6,9 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.runBlocking
 
 @Database(
-    entities = [SourceEntity::class, ChannelEntity::class, ProgrammeEntity::class],
+    entities = [SourceEntity::class, ChannelEntity::class, ProgrammeEntity::class, ChannelChoice::class],
     version = FerryDatabase.VERSION,
     exportSchema = true,
 )
@@ -18,20 +19,25 @@ abstract class FerryDatabase : RoomDatabase() {
     abstract fun programmes(): ProgrammeDao
 
     companion object {
-        fun create(context: Context): FerryDatabase =
+        /** [hiddenGroups] is read only when upgrading from v6 or older. */
+        fun create(context: Context, hiddenGroups: suspend () -> Set<String>): FerryDatabase =
             Room.databaseBuilder(context, FerryDatabase::class.java, "ferry.db")
-                .addMigrations(*MIGRATIONS)
+                .addMigrations(*migrations { runCatching { runBlocking { hiddenGroups() } }.getOrDefault(emptySet()) })
+                // Lists stay readable while a refresh writes. Room's own choice is no write-ahead
+                // log on low-memory devices, which many TV boxes are.
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 // Only when an older Ferry is installed over a newer one. Upgrades must have a
                 // migration (MigrationsTest checks the chain): a missing one used to wipe
                 // favourites and hidden channels without a word.
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
 
-        /** Schema version. Bump it together with a new entry in [MIGRATIONS]. */
-        const val VERSION = 6
+        /** Schema version. Bump it together with a new entry in [migrations]. */
+        const val VERSION = 7
 
         /** Every upgrade step, oldest first: one per version from 1 to [VERSION]. */
-        val MIGRATIONS: Array<Migration> get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        fun migrations(hiddenGroups: () -> Set<String> = { emptySet() }): Array<Migration> =
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, migration6to7(hiddenGroups))
 
         /** v2: catch-up support. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -62,6 +68,37 @@ abstract class FerryDatabase : RoomDatabase() {
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE programmes ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * v7: favourites, hidden channels and order get a table of their own, and sources remember a
+         * failed guide and a refused playlist. Only customised rows are read, so this is quick
+         * however big the guide is.
+         */
+        private fun migration6to7(hiddenGroups: () -> Set<String>) = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sources ADD COLUMN guideFailures INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sources ADD COLUMN guideRetryAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sources ADD COLUMN refusedCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `channel_prefs` (`sourceId` INTEGER NOT NULL, `streamKey` TEXT NOT NULL, `channelId` TEXT NOT NULL, " +
+                        "`favourite` INTEGER NOT NULL, `hidden` INTEGER, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`sourceId`, `streamKey`, `channelId`))"
+                )
+                val groups = hiddenGroups()
+                val rows = ArrayList<ChannelChoices.Row>()
+                db.query(ChannelChoices.CUSTOMISED_V6).use { c ->
+                    while (c.moveToNext()) rows += ChannelChoices.Row(
+                        sourceId = c.getLong(0), id = c.getString(1), streamUrl = c.getString(2), group = c.getString(3),
+                        primaryId = c.getString(4), favourite = c.getInt(5) != 0, hidden = c.getInt(6) != 0, sortOrder = c.getInt(7),
+                    )
+                }
+                ChannelChoices.fromV6(rows, groups).forEach {
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO channel_prefs (sourceId, streamKey, channelId, favourite, hidden, sortOrder) VALUES (?, ?, ?, ?, ?, ?)",
+                        arrayOf(it.sourceId, it.streamKey, it.channelId, if (it.favourite) 1 else 0, it.hidden?.let { h -> if (h) 1 else 0 }, it.sortOrder),
+                    )
+                }
             }
         }
 

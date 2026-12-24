@@ -308,6 +308,26 @@ object SkyMatcher {
             .flatten()
     }
 
+    /**
+     * Freshly read [channels] with their Sky numbers still on, so the layout stays put until the
+     * next matching. A place follows its channel's id, else its stream (the provider renamed it),
+     * to whichever stream now leads the row.
+     */
+    fun keepPlaces(channels: List<ChannelEntity>, places: List<SkyPlace>): List<ChannelEntity> {
+        if (places.isEmpty()) return channels
+        val byId = channels.associateBy { it.id }
+        val byStream by lazy { channels.associateBy { it.streamKey } }
+        val placed = HashMap<String, SkyPlace>()
+        for (place in places) {
+            val ch = byId[place.id] ?: byStream[streamKey(place.sourceId, place.streamUrl)] ?: continue
+            placed.putIfAbsent(ch.primaryId ?: ch.id, place)
+        }
+        return channels.map { ch ->
+            val place = placed[ch.id].takeUnless { ch.hidden } ?: return@map ch
+            ch.copy(skyNumber = place.skyNumber, skySection = place.skySection)
+        }
+    }
+
     /** A programme in the playlist's guide, for schedule comparison. */
     data class GuideEntry(val channelId: String, val start: Long, val title: String)
 

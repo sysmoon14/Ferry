@@ -148,4 +148,14 @@ class SkyMatcherTest {
         assertEquals(listOf("nat", "nat2", "anglia", "lon"), backups.map { it.id })
         assertTrue(SkyMatcher.regionalBackups(granada.copy(skyNumber = null), all, setOf("gr")).isEmpty())
     }
+
+    @Test fun placesStayPutThroughARefresh() {
+        fun row(id: String, stream: Int, primaryId: String? = null, hidden: Boolean = false) =
+            ChannelEntity(id, 1, id, null, null, null, "http://x/live/u/p/$stream.ts", stream, null, primaryId = primaryId, hidden = hidden)
+        fun place(id: String, stream: Int, number: Int) = SkyPlace(id, 1, "http://x/live/u/p/$stream.ts", number, "News")
+        val fresh = listOf(row("same", 1), row("renamed now", 2), row("best", 3), row("was best", 4, primaryId = "best"), row("hidden", 5, hidden = true), row("new", 6))
+        val kept = SkyMatcher.keepPlaces(fresh, listOf(place("same", 9, 101), place("before", 2, 102), place("was best", 4, 103), place("hidden", 5, 104), place("gone", 8, 105)))
+        assertEquals(listOf(101, 102, 103, null, null, null), kept.map { it.skyNumber })
+        assertEquals("News", kept[0].skySection)
+    }
 }

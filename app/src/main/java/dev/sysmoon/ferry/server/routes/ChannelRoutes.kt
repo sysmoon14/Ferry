@@ -42,9 +42,8 @@ internal fun Route.channelRoutes(api: ApiContext) {
         get("/groups") { call.respond(g.db.channels().groups()) }
         post("/groups/hidden") {
             val req = call.receive<GroupPatch>()
-            val hidden = g.settings.hiddenGroups()
-            g.settings.setHiddenGroups(if (req.hidden) hidden + req.group else hidden - req.group)
-            g.db.channels().setGroupHidden(req.group, req.hidden)
+            g.repository.setGroupHidden(req.group, req.hidden)
+            g.scope.launch { g.repository.applySky() } // visible channels changed
             call.respond(OkDto())
         }
         get("/groups/detail") {
@@ -53,14 +52,7 @@ internal fun Route.channelRoutes(api: ApiContext) {
         }
         // "Show only these groups": everything not listed is hidden, now and on future refreshes.
         put("/groups/visible") {
-            val visible = call.receive<VisibleGroupsRequest>().visible.toSet()
-            val all = g.db.channels().groups().toSet()
-            val hidden = all - visible
-            g.settings.setHiddenGroups(hidden)
-            g.db.withTransaction {
-                hidden.chunked(500).forEach { g.db.channels().setGroupsHidden(it, true) }
-                (all intersect visible).chunked(500).forEach { g.db.channels().setGroupsHidden(it, false) }
-            }
+            g.repository.showOnlyGroups(call.receive<VisibleGroupsRequest>().visible.toSet())
             g.scope.launch { g.repository.applySky() } // visible channels changed
             call.respond(OkDto())
         }
