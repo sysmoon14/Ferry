@@ -69,7 +69,12 @@ import androidx.tv.material3.Typography
 import androidx.tv.material3.darkColorScheme
 import coil.compose.AsyncImage
 import dev.sysmoon.ferry.R
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
 
 // ---------------------------------------------------------------------------------------------
 // Design tokens. Gold is the one accent: focus, selection and primary actions. Everything else
@@ -294,7 +299,12 @@ fun LogoChip(logo: String?, name: String, width: androidx.compose.ui.unit.Dp = 7
         modifier.size(width, height).clip(RoundedCornerShape(if (height < 30.dp) 5.dp else 8.dp)).background(FerryColors.Raised),
         contentAlignment = Alignment.Center,
     ) {
-        if (logo != null) AsyncImage(model = logo, contentDescription = null, modifier = Modifier.padding(if (height < 30.dp) 2.dp else 5.dp))
+        // A logo that doesn't load is as good as none: the initials, not an empty box.
+        var failed by remember(logo) { mutableStateOf(false) }
+        if (logo != null && !failed) AsyncImage(
+            model = logo, contentDescription = null, modifier = Modifier.padding(if (height < 30.dp) 2.dp else 5.dp),
+            onError = { failed = true },
+        )
         else Text(
             name.trim().take(3).uppercase(),
             color = FerryColors.Muted,
@@ -309,6 +319,18 @@ fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, color: Color = 
     Box(modifier.height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.14f))) {
         Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp).background(color))
     }
+}
+
+/**
+ * Moves the highlight here as soon as this is on screen: a row that has just joined a list takes a
+ * frame or two to exist, and asking before then does nothing. False if it never turned up.
+ */
+suspend fun FocusRequester.requestWhenReady(frames: Int = 20): Boolean {
+    repeat(frames) {
+        withFrameNanos { }
+        if (runCatching { requestFocus() }.isSuccess) return true
+    }
+    return false
 }
 
 private val hintPart = Regex("""^(.+?)\s{2,}(.+)$""")

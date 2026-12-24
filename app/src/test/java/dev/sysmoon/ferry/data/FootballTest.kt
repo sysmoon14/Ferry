@@ -1,5 +1,9 @@
 package dev.sysmoon.ferry.data
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -111,16 +115,155 @@ class FootballTest {
         assertFalse(TeamNames.otherLeague(TeamNames.normalise("Live Premier League: Newcastle v Everton")))
         assertTrue(TeamNames.isMagazineShow(TeamNames.normalise("Jej Wysokość Premier League")))
         val ch = { name: String, group: String -> ChannelEntity(id = name, sourceId = 1, name = name, tvgId = null, logo = null, groupTitle = group, streamUrl = "http://x", position = 0, number = null) }
-        val newcastle = TeamNames.aliases(team("Newcastle United", "Newcastle"))
-        val everton = TeamNames.aliases(team("Everton"))
-        assertTrue(TeamNames.isOtherClubChannel(ch("MUTV FHD (1080p)", "UK | Sports*"), newcastle, everton))
-        assertTrue(TeamNames.isOtherClubChannel(ch("LFC FHD (1080p)", "UK | Sports*"), newcastle, everton))
-        assertFalse(TeamNames.isOtherClubChannel(ch("Everton", "⚽️ | EPL Teams"), newcastle, everton))
-        assertFalse(TeamNames.isOtherClubChannel(ch("Sky Sports Main Event UHD", "UK | Sports*"), newcastle, everton))
+        val sides = TeamNames.Sides(TeamNames.aliases(team("Newcastle United", "Newcastle")), TeamNames.aliases(team("Everton")))
+        assertTrue(TeamNames.isOtherClubChannel(ch("MUTV FHD (1080p)", "UK | Sports*"), sides))
+        assertTrue(TeamNames.isOtherClubChannel(ch("LFC FHD (1080p)", "UK | Sports*"), sides))
+        assertFalse(TeamNames.isOtherClubChannel(ch("Everton", "⚽️ | EPL Teams"), sides))
+        assertFalse(TeamNames.isOtherClubChannel(ch("Sky Sports Main Event UHD", "UK | Sports*"), sides))
         assertTrue(TeamNames.isMultiView(TeamNames.normalise("EPL Goal Rush: Multi View")))
         val paramount = TeamNames.normalise("Paramount+").trim()
         assertEquals("paramount plus", paramount)
         assertFalse(TeamNames.isNetwork("Paramount Network FHD", paramount))
         assertTrue(TeamNames.isEventChannelOf("US | Paramount+ Event 01", paramount))
+    }
+
+    private fun event(status: String, home: String = "", away: String = "") = FootballData.parseScoreboard("""
+        {"events":[{"id":"1","date":"2026-12-20T15:00Z","status":{"type":$status},"competitions":[{"competitors":[
+          {"homeAway":"home","score":"2"$home,"team":{"id":"364","displayName":"Liverpool"}},
+          {"homeAway":"away","score":"2"$away,"team":{"id":"363","displayName":"Chelsea"}}]}]}]}""", Competition.FA_CUP).single()
+
+    @Test fun aMatchThatIsOffIsNotAResult() {
+        for ((name, word) in listOf("STATUS_POSTPONED" to "Postponed", "STATUS_ABANDONED" to "Abandoned", "STATUS_CANCELED" to "Cancelled")) {
+            val f = event("""{"name":"$name","state":"post","completed":false,"detail":"$word","shortDetail":"$word"}""")
+            assertEquals(MatchState.OFF, f.state)
+            assertEquals(word, f.detail)
+            assertEquals(word, f.outcome)
+            assertEquals(null, f.homeScore)
+            assertFalse(f.isAhead(f.kickoff - 3_600_000L))
+        }
+        // A reason it doesn't know, or one filed as still to come.
+        assertEquals("Called off", event("""{"name":"STATUS_OTHER","state":"post","completed":false}""").detail)
+        assertEquals(MatchState.OFF, event("""{"name":"STATUS_POSTPONED","state":"pre"}""").state)
+        // Finished, with nothing said about "completed".
+        assertEquals(MatchState.FINISHED, event("""{"state":"post","shortDetail":"FT"}""").state)
+    }
+
+    @Test fun extraTimeAndPenaltiesSaySo() {
+        val ft = event("""{"name":"STATUS_FULL_TIME","state":"post","completed":true,"shortDetail":"FT"}""", ",\"shootoutScore\":0", ",\"shootoutScore\":0")
+        assertEquals("FT", ft.badge)
+        assertEquals("Full time 2 – 2", ft.outcome)
+        val aet = event("""{"name":"STATUS_FINAL_AET","state":"post","completed":true,"detail":"AET","shortDetail":"AET"}""")
+        assertEquals("AET", aet.badge)
+        assertEquals("After extra time 2 – 2", aet.outcome)
+        val pens = event("""{"name":"STATUS_FINAL_PEN","state":"post","completed":true,"shortDetail":"FT-Pens"}""", ",\"shootoutScore\":4", ",\"shootoutScore\":3")
+        assertEquals("Pens", pens.badge)
+        assertEquals("2 – 2, then 4 – 3 on penalties", pens.outcome)
+    }
+
+    @Test fun aheadMeansOnOrStillToCome() {
+        val f = event("""{"state":"pre"}""")
+        assertTrue(f.isAhead(f.kickoff - 86_400_000L))
+        assertFalse(f.isAhead(f.kickoff + 3 * 3_600_000L))
+        assertTrue(f.copy(state = MatchState.LIVE).isAhead(f.kickoff + 3 * 3_600_000L))
+        assertFalse(f.copy(state = MatchState.FINISHED).isAhead(f.kickoff + 3_600_000L))
+    }
+
+    @Test fun scoresAreAskedForEveryMinuteOnlyAroundAMatch() {
+        val f = event("""{"state":"pre"}""")
+        val minute = 60_000L
+        assertEquals(minute, nextScoresIn(listOf(f), f.kickoff - 5 * minute))
+        assertEquals(minute, nextScoresIn(listOf(f), f.kickoff + 60 * minute)) // late to be marked as started
+        assertEquals(minute, nextScoresIn(listOf(f.copy(state = MatchState.LIVE)), f.kickoff + 200 * minute))
+        assertEquals(10 * minute, nextScoresIn(listOf(f), f.kickoff - 20 * minute)) // back in time for the start
+        assertEquals(5 * minute, nextScoresIn(listOf(f), f.kickoff - 12 * minute))
+        assertEquals(30 * minute, nextScoresIn(listOf(f), f.kickoff - 86_400_000L))
+        assertEquals(30 * minute, nextScoresIn(listOf(f.copy(state = MatchState.OFF)), f.kickoff))
+        assertEquals(30 * minute, nextScoresIn(emptyList(), 0))
+    }
+
+    @Test fun everyCompetitionHasItsOwnShortName() {
+        assertEquals(Competition.entries.size, Competition.entries.map { it.short }.toSet().size)
+    }
+
+    @Test fun plainNamesTakeTheShortWayToTheSameAnswer() {
+        for (s in listOf("UK | Sky Sports Main Event FHD (1080p)", "Paramount+ Event 01", "A+", "+", "Man City & Co", "  x", "", "---", "24/7", "It's 9 O'Clock", "PSG v OM")) {
+            assertEquals(s, TeamNames.normaliseAny(s), TeamNames.normalise(s))
+        }
+        assertEquals(" bayern munchen ", TeamNames.normalise("Bayern München"))
+        assertEquals(" brondby strasse ", TeamNames.normalise("Brøndby Straße"))
+    }
+
+    // "Inter", "Milan" and "Sporting" mean other things too, so they were never accepted alone:
+    // every listing that called those clubs what everyone calls them was missed.
+    @Test fun commonWordNamesCountWithSomethingToBackThemUp() {
+        val inter = team("Internazionale", "Inter")
+        val milan = team("AC Milan", "Milan")
+        val napoli = team("Napoli")
+        fun named(home: Team, away: Team, text: String, competition: Boolean): Int =
+            TeamNames.Sides(TeamNames.aliases(home), TeamNames.aliases(away)).named(TeamNames.normalise(text)) { competition }
+        val both = TeamNames.Sides.BOTH
+        // The other team is named outright.
+        assertEquals(both, named(inter, napoli, "Inter v Napoli", false))
+        assertEquals(both, named(napoli, milan, "Calcio: Napoli - Milan", false))
+        assertEquals(both, named(team("Sporting CP"), team("Arsenal"), "Sporting vs Arsenal", false))
+        // Both are common words, and the competition is named.
+        assertEquals(both, named(inter, milan, "Serie A: Inter v Milan", true))
+        assertEquals(TeamNames.Sides.NONE, named(inter, milan, "Inter v Milan", false))
+        // "Inter Milan" is one club, not both.
+        assertEquals(TeamNames.Sides.HOME, named(inter, milan, "Serie A: Inter Milan v Juventus", true))
+        assertEquals(TeamNames.Sides.AWAY, named(inter, milan, "Serie A: AC Milan v Roma", true))
+        // The word on its own is still nothing.
+        assertEquals(TeamNames.Sides.NONE, named(inter, napoli, "Inter City Firm: the documentary", false))
+        assertEquals(TeamNames.Sides.NONE, named(milan, napoli, "Fashion week from Milan", false))
+        assertEquals(both, named(team("Liverpool"), team("Chelsea"), "Liverpool v Chelsea", false))
+        // Their own channels are theirs.
+        val tv = ChannelEntity(id = "t", sourceId = 1, name = "Inter TV HD", tvgId = null, logo = null, groupTitle = null, streamUrl = "http://x", position = 0, number = null)
+        assertFalse(TeamNames.isOtherClubChannel(tv, TeamNames.Sides(TeamNames.aliases(inter), TeamNames.aliases(napoli))))
+        assertTrue(TeamNames.isOtherClubChannel(tv, TeamNames.Sides(TeamNames.aliases(milan), TeamNames.aliases(napoli))))
+    }
+
+    @Test fun listingsAreScoredByWhatTheySay() {
+        val f = event("""{"state":"pre"}""").copy(competition = Competition.SERIE_A, home = team("Internazionale", "Inter"), away = team("AC Milan", "Milan"))
+        val sides = TeamNames.Sides(TeamNames.aliases(f.home), TeamNames.aliases(f.away))
+        fun score(title: String, description: String? = null, only: Boolean = true, startsMin: Int = -15, minutes: Int = 135): Int {
+            val start = f.kickoff + startsMin * 60_000L
+            val p = ProgrammeEntity(channelKey = "k", start = start, stop = start + minutes * 60_000L, title = title, description = description, sourceId = 1)
+            return MatchFinder.listingScore(f, p, sides, f.competition.keywords.map { " $it " }, only)
+        }
+        assertEquals(MatchFinder.BOTH_TEAMS, score("Live Serie A", "Inter v Milan from San Siro"))
+        assertEquals(MatchFinder.BOTH_TEAMS, score("Inter Milan v AC Milan"))
+        assertEquals(MatchFinder.BOTH_TEAMS_SHOW, score("Serie A highlights: Inter v Milan"))
+        assertEquals(MatchFinder.ONE_TEAM, score("Serie A: Inter"))
+        assertEquals(0, score("Serie A: Juventus v Milan"))
+        assertEquals(0, score("Serie A: Inter", startsMin = -120))
+        assertEquals(MatchFinder.COMPETITION_ONLY, score("Serie A"))
+        assertEquals(0, score("Serie A", only = false))
+        assertEquals(0, score("Serie A", minutes = 300))
+        assertEquals(0, score("Serie A preview show"))
+        assertEquals(0, score("Serie A women: Inter v Milan"))
+        assertEquals(0, score("The Italian Job"))
+    }
+
+    @Test fun aStreamIsLearnedAfterTenMinutesOfItWhicheverItIs() = runBlocking {
+        val on = MutableStateFlow<String?>("first")
+        val learned = mutableListOf<String>()
+        val job = launch { watchedFor(300, on) { learned += it } }
+        delay(100); on.value = "second" // the first was dead: down to the next
+        delay(100); on.value = null // paused
+        delay(400); assertEquals(emptyList<String>(), learned)
+        on.value = "second"
+        delay(600); assertEquals(listOf("second"), learned)
+        job.cancel()
+    }
+
+    @Test fun picksSurviveARename() {
+        val ch = ChannelEntity(id = "a", sourceId = 7, name = "Sky Sports Main Event", tvgId = null, logo = null, groupTitle = null, streamUrl = "http://tv.example/live/u/p/123.ts", position = 0, number = null)
+        val picks = setOf(streamKey(7, ch.streamUrl))
+        assertTrue(FootballPicks.known(ch, picks))
+        assertTrue(FootballPicks.known(ch.copy(id = "b", name = "Sky Sports ME HD", streamUrl = "http://other.example/live/u2/p2/123.ts"), picks))
+        assertFalse(FootballPicks.known(ch.copy(id = "c", streamUrl = "http://tv.example/live/u/p/124.ts"), picks))
+        // Learned by an older version, which kept channel ids.
+        assertTrue(FootballPicks.known(ch, setOf("a")))
+        assertFalse(FootballPicks.known(ch, emptySet()))
     }
 }

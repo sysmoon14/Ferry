@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
     /** The Sports screen, on [fixtureId]'s streams when given (deep link, fixture reminder). */
     private fun openFootball(fixtureId: String?) {
         football.pendingFixtureId = fixtureId
-        if (fixtureId != null) { football.fixture = null; football.candidates = null }
+        if (fixtureId != null) football.closeMatch()
         nav.open(Screen.FOOTBALL)
     }
 
@@ -366,7 +366,8 @@ class MainActivity : ComponentActivity() {
         else {
             nav.reset(); openPlayer()
             lifecycleScope.launch {
-                if (!graph.player.play(PlayTarget.Id(r.channelId))) backToGuide(rail = true)
+                // The guide key as well: the id changes when the provider renames the channel.
+                if (!graph.player.play(PlayTarget.Id(r.channelId, tvgId = r.epgKey))) backToGuide(rail = true)
             }
         }
     }
