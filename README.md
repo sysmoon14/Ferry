@@ -17,14 +17,14 @@ An Android TV IPTV player built to be driven by Home Assistant: MQTT discovery, 
 | Catch-up | Xtream archive: play past programmes from the guide or the player card, with seeking |
 | Player | Info card that rises from the bottom of the picture, icon controls (restart, ±30s, pause, live, last channel, sleep, options), number entry, channel up/down. Options: audio track, subtitles, picture zoom, streams, hide channel. Long-press Info for playback stats. HDR streams play as HDR (the TV switches mode; the card shows **HDR**), and falling back to an SDR backup switches back cleanly. Resuming the last channel at launch goes straight into the stream |
 | Mini player | Back from a stream keeps it playing in a corner tile over the guide; picking the same channel goes back to full screen without the info card |
-| Reminders | OK on a programme that hasn't started sets a reminder; a pop-up two minutes before offers to switch |
-| Search | Programmes (catch-up, on now, coming up) and channels, from the main menu |
+| Reminders | OK on a programme that hasn't started sets a reminder, for that showing or for every episode; a pop-up two minutes before offers to switch. Settings lists them all |
+| Search | Channels, then programmes: on now, coming up, and catch-up. From the main menu |
 | Provider lists | Every category and stream exactly as your provider lists them (backup streams, hidden channels and channels the Sky layout leaves out included), at the bottom of the group list, in Search and on the web page. Plays the one stream you pick, with no fallback |
 | Previous channel | Flip between the last two channels (remote's last-channel key, or the controls row) |
 | Recently watched | A group in TV Guide / Channel List with the channels you've watched lately |
 | Sleep timer | 15–120 minutes from the controls row or Home Assistant, with a one-minute warning |
 | Keep in sync | A box can follow another Ferry and pick up its setup changes automatically |
-| Football | Fixtures for the competitions you pick; finds every stream in your playlist that might show a match (Sky's guide, your guides, channel names), learns which channels work, reminds you before kick-off, tells HA about the next match |
+| Football | Fixtures for the competitions you pick; finds every stream in your playlist that might show a match (Sky's guide, your guides, channel names), scores that keep up while you look, learns which channels work, reminds you before kick-off (one match or every one of My teams'), tells HA about the next match |
 | Start-up | Optionally opens straight into the last watched channel; the guide reopens on the section and group you left. "Still watching?" after hours with the remote untouched |
 | Web config | Phone-friendly page with PIN/QR pairing at `http://<tv-ip>:8765`, including backup & sync between boxes |
 | Home Assistant | MQTT discovery, deep links, REST API, mDNS (`_ferry._tcp`) |
@@ -101,8 +101,9 @@ Everything is in `ui/Theme.kt` (colours, type, shapes, focus, tags, dialogs, ico
 - **OK** on a live programme plays it; on a past programme with catch-up it plays from the start; on one that
   hasn't started it sets (or clears) a reminder, shown with a bell.
 - **Long-press OK** on a channel: favourite it, hide it, or pick which of its streams to play.
-- **🔍 Search** (main menu) finds programmes and channels as you type. OK plays, plays catch-up,
-  or sets a reminder, depending on when the programme is on.
+- **🔍 Search** (main menu) finds programmes and channels as you type: channels first, then what's on now,
+  what's coming up, and the last week of catch-up, newest first. OK plays, plays catch-up, or sets a
+  reminder, depending on when the programme is on; Back from something you played returns to the results.
 - **🕘 Recently watched** (top of the group list) lists the channels you've watched lately, newest first.
 - **Provider lists** (bottom of the group list) is the fallback for when Ferry's own lists leave out a stream
   you want. It shows your provider's categories in the provider's order and, inside one, every stream on its
@@ -145,12 +146,15 @@ by hand; manual picks stick across refreshes.
 
 ### Football
 
-**⚽ Sports** (main menu) shows fixtures from ESPN's public data for the competitions you pick on the
-web page (Premier League and Champions League by default; also Europa/Conference League, FA Cup, EFL
+**⚽ Sports** (main menu) shows fixtures from ESPN's public data for the competitions you pick in
+Settings or on the web page (Premier League and Champions League by default; also Europa/Conference League, FA Cup, EFL
 Cup, Championship, Scottish Premiership, La Liga, Bundesliga, Serie A, Ligue 1, World Cup qualifiers
 and the Nations League). Tabs: **★ My teams** (pick clubs under **Clubs**), **Today** (live and
-today's games), one per competition. Choosing a match shows **Watch** (the best stream, one press),
-**Remind me** (a pop-up five minutes before kick-off that opens this list), then every stream that
+today's games), one per competition. The last scores show at once and each competition then catches up
+on its own; while the screen is showing, live scores refresh every minute. Postponed and abandoned
+matches say so. Choosing a match shows **Watch** (the best stream, one press),
+**Remind me** (a pop-up five minutes before kick-off that opens this list; for a My teams match, also
+**Every My teams match**), then every stream that
 might show it, grouped as *Your UK channels* / *Other countries* / *Club & event channels*, best
 first, with the reason, quality and country. The quick checks show at once and the list grows as the
 slower ones finish:
@@ -192,7 +196,15 @@ which guides mention something in a time window.
 ### Reminders
 
 Set from the guide, the info card or search. Two minutes before the programme starts (or when Ferry is
-opened while it's on) a pop-up counts down and offers **Watch now**. Home Assistant gets an `event.<name>_events` event (`reminder`) and a
+opened while it's on) a pop-up counts down and offers **Watch now**. Two that are due together are shown
+one after the other.
+
+**Every episode** reminds you of each later showing of the same title on that channel, adding new ones
+as they reach the guide (up to 20 ahead). **Every My teams match** does the same for your clubs. Match
+reminders follow a kick-off that moves, and go if the match is postponed. **Settings › Reminders** lists
+everything that's set; OK on one cancels it, and cancelling a single episode leaves the rest.
+
+Home Assistant gets an `event.<name>_events` event (`reminder`) and a
 `sensor.<name>_next_reminder`, so an automation can, for example, turn the TV on or send a notification.
 
 ### Sleep timer
@@ -203,8 +215,8 @@ guide, and HA gets a `sleep` event (handy for turning the TV off).
 
 ### Still watching?
 
-After a stream has played for hours with the remote untouched (4 by default; set it on the web page's
-Device card, 0 = never) Ferry asks **Still watching?** and waits a minute for any button. If nobody answers,
+After a stream has played for hours with the remote untouched (4 by default; set it in Settings or on
+the web page's Device card, 0 = never) Ferry asks **Still watching?** and waits a minute for any button. If nobody answers,
 playback stops and the guide shows, so a TV left on overnight isn't streaming to nobody. Turning the TV off
 and on again counts as a button press, and the clock doesn't run while the screen is off.
 
