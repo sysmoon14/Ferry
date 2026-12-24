@@ -374,6 +374,7 @@ class MainActivity : ComponentActivity() {
                     // A reminder has a question to answer, so it goes first. Sports shows the scores itself.
                     val goals by graph.goals.waiting.collectAsState()
                     val goal = goals.firstOrNull()
+                    if (goal != null && screen == Screen.FOOTBALL) LaunchedEffect(goal) { graph.goals.shown(goal) }
                     if (goal != null && due == null && !covered && !stillWatching && screen != Screen.FOOTBALL) {
                         // The guide has the small picture at the top.
                         val full = screen == Screen.PLAYER

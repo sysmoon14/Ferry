@@ -60,7 +60,7 @@ class GoalAlerts(
     private val player: PlayerController,
     private val picks: FootballPicks,
     visible: StateFlow<Boolean>,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val _waiting = MutableStateFlow<List<Goal>>(emptyList())
     /** To be shown, one after another. */
@@ -126,6 +126,8 @@ class GoalAlerts(
         Logs.i("Football", "${if (goal.ruledOut) "Ruled out" else "Goal"}: ${goal.score}")
         // Only the latest word on a match.
         _waiting.update { list -> list.filterNot { it.fixture.id == goal.fixture.id } + goal }
+        // If something was in the way all this time, it's old news.
+        scope.launch { delay(WAIT_MS); shown(goal) }
     }
 
     private fun isWatching(f: Fixture, on: NowPlaying): Boolean {
@@ -139,6 +141,7 @@ class GoalAlerts(
     private companion object {
         const val START_MS = 15_000L
         const val NEAR_MS = 60_000L
+        const val WAIT_MS = 60_000L
         const val STALE_MS = 4 * 60_000L
         const val REST_MS = 3 * 3_600_000L
     }
