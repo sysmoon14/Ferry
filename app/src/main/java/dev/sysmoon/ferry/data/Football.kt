@@ -35,43 +35,6 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-enum class Competition(
-    val espn: String, val label: String, val short: String, val keywords: List<String>,
-    /** Words in a channel's own name that make it a channel dedicated to this competition
-     *  ("SuperSport Premier League", "Hub Premier 1", "V Sport Premier League"). */
-    val channelWords: List<String>,
-    /** On unless the user turns it off on the web page. */
-    val default: Boolean = false,
-) {
-    PREMIER_LEAGUE("eng.1", "Premier League", "PL", listOf("premier league", "english premier", "epl"),
-        listOf("premier league", "premier football", "hub premier", "optus sport", "epl"), default = true),
-    CHAMPIONS_LEAGUE("uefa.champions", "Champions League", "UCL", listOf(
-        "champions league", "uefa champions", "ucl", "liga de campeones", "ligue des champions",
-        "liga dos campeoes", "champions league uefa", "lega dei campioni",
-    ), listOf("champions league", "uefa champions"), default = true),
-    EUROPA_LEAGUE("uefa.europa", "Europa League", "UEL", listOf("europa league", "uefa europa", "uel"), listOf("europa league")),
-    CONFERENCE_LEAGUE("uefa.europa.conf", "Conference League", "UECL", listOf("conference league", "uefa conference", "uecl"), listOf("conference league")),
-    FA_CUP("eng.fa", "FA Cup", "FAC", listOf("fa cup", "emirates fa cup"), emptyList()),
-    EFL_CUP("eng.league_cup", "EFL Cup", "EFL Cup", listOf("efl cup", "carabao cup", "league cup"), emptyList()),
-    CHAMPIONSHIP("eng.2", "Championship", "Champ", listOf("championship", "efl championship", "sky bet championship"), emptyList()),
-    SCOTTISH_PREM("sco.1", "Scottish Premiership", "SPFL", listOf("scottish premiership", "spfl", "scottish premier"), emptyList()),
-    LA_LIGA("esp.1", "La Liga", "LIGA", listOf("la liga", "laliga", "liga ea sports", "primera division"), listOf("laliga", "la liga")),
-    BUNDESLIGA("ger.1", "Bundesliga", "BUND", listOf("bundesliga"), listOf("bundesliga")),
-    SERIE_A("ita.1", "Serie A", "SA", listOf("serie a"), listOf("serie a")),
-    LIGUE_1("fra.1", "Ligue 1", "L1", listOf("ligue 1", "ligue1"), listOf("ligue 1")),
-    WC_QUALIFIERS("fifa.worldq.uefa", "World Cup qualifiers", "WCQ", listOf("world cup qualifier", "world cup qualifying", "wc qualifier", "fifa world cup qualif"), emptyList()),
-    NATIONS_LEAGUE("uefa.nations", "Nations League", "UNL", listOf("nations league", "uefa nations"), emptyList()),
-    ;
-
-    /** Cups and internationals have no "league" word of their own: a guide saying just "football" won't pin them. */
-    val international: Boolean get() = this == WC_QUALIFIERS || this == NATIONS_LEAGUE
-
-    companion object {
-        val DEFAULT: Set<String> = entries.filter { it.default }.map { it.name }.toSet()
-        fun enabled(names: Set<String>): List<Competition> = entries.filter { it.name in names }.ifEmpty { entries.filter { it.default } }
-    }
-}
-
 data class Team(val id: String, val name: String, val short: String, val abbr: String, val logo: String?) {
     /** Stable key across competitions (ESPN team ids are global). */
     val key: String get() = id

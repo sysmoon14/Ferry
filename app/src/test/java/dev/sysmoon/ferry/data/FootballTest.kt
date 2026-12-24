@@ -228,7 +228,7 @@ class FootballTest {
         fun score(title: String, description: String? = null, only: Boolean = true, startsMin: Int = -15, minutes: Int = 135): Int {
             val start = f.kickoff + startsMin * 60_000L
             val p = ProgrammeEntity(channelKey = "k", start = start, stop = start + minutes * 60_000L, title = title, description = description, sourceId = 1)
-            return MatchFinder.listingScore(f, p, sides, f.competition.keywords.map { " $it " }, only)
+            return MatchFinder.listingScore(f, p, sides, only)
         }
         assertEquals(MatchFinder.BOTH_TEAMS, score("Live Serie A", "Inter v Milan from San Siro"))
         assertEquals(MatchFinder.BOTH_TEAMS, score("Inter Milan v AC Milan"))

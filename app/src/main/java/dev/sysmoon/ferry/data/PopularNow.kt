@@ -44,14 +44,8 @@ object PopularNow {
 
     /** A channel for each match being played whose own listing names both teams. [on] is what each channel is showing. */
     fun matches(rows: List<ChannelEntity>, on: Map<String, ProgrammeEntity>, live: List<Fixture>): List<Pick> = live.mapNotNull { f ->
-        val home = TeamNames.aliases(f.home)
-        val away = TeamNames.aliases(f.away)
-        rows.filter { c ->
-            val p = on[c.id] ?: return@filter false
-            val title = TeamNames.normalise(p.title)
-            val text = TeamNames.normalise(p.title + " " + p.description.orEmpty())
-            !TeamNames.isMagazineShow(title) && !TeamNames.notFirstTeam(text) && TeamNames.mentions(text, home) && TeamNames.mentions(text, away)
-        }.minWithOrNull(BEST)?.let { Pick(it, f) }
+        val sides = TeamNames.Sides(TeamNames.aliases(f.home), TeamNames.aliases(f.away))
+        rows.filter { c -> on[c.id]?.let { MatchFinder.listingScore(f, it, sides, onlyGame = false) } == MatchFinder.BOTH_TEAMS }.minWithOrNull(BEST)?.let { Pick(it, f) }
     }
 
     /** Matches first, then the big channels that are showing something, never the same channel twice. */
