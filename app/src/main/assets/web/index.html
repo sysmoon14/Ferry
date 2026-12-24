@@ -13,6 +13,7 @@
   /* Inter, served by the TV from the copy bundled in the app. */
   @font-face { font-family: "Inter"; src: url("/inter.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; } /* the classes below set display, which would show them again */
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; }
   svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
   .pin { position: sticky; top: 48px; z-index: 1; background: var(--panel); padding: 8px 0; }
@@ -55,8 +56,9 @@
   .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
   #pair { max-width: 360px; margin: 12vh auto 0; text-align: center; }
   #pair input { text-align: center; font-size: 28px; letter-spacing: .3em; }
-  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line);
-           padding: 10px 16px; border-radius: 999px; display: none; z-index: 5; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 20px; margin: 0 auto; width: fit-content; background: var(--panel); border: 1px solid var(--line);
+           padding: 10px 16px; border-radius: 20px; display: none; z-index: 5; }
+  #lost { position: sticky; top: 48px; z-index: 2; background: var(--bad); color: #0a1322; font-weight: 600; font-size: 13px; padding: 8px 16px; }
   code { background: var(--bg); padding: 2px 6px; border-radius: 4px; font-size: 13px; word-break: break-all; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
   .chip { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
@@ -82,6 +84,7 @@
 
 <div id="app" hidden>
   <header><h1>Ferry</h1><span class="dev" id="devName"></span></header>
+  <div id="lost" role="status" hidden>Can't reach the TV. It may be off, or your phone may be on another network. Trying again…</div>
   <nav id="tabs">
     <button data-tab="now" class="on">Now</button>
     <button data-tab="sources">Sources</button>
@@ -112,10 +115,18 @@
           <button class="btn ghost" data-key="stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg> Stop</button>
           <button class="btn ghost" data-key="last"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg> Last channel</button>
         </div>
+        <div id="npBlocked" class="small" hidden>
+          <p><b>Play can't work at the moment.</b> Ferry isn't on screen, and the TV doesn't let it open by itself. Open Ferry on the TV, or allow it once and for all:
+            on the TV, Settings → Apps → Special app access → Display over other apps → Ferry.</p>
+          <details><summary class="muted">The TV has no such setting</summary><p>From a computer with adb: <code>adb shell appops set dev.sysmoon.ferry SYSTEM_ALERT_WINDOW allow</code></p></details>
+        </div>
+      </div>
+      <div class="card" id="remCard" hidden>
+        <h2>Reminders</h2>
+        <ul class="list" id="remList"></ul>
       </div>
     </section>
 
-    <!-- Sources -->
     <!-- Sources -->
     <section id="sources">
       <div class="card">
@@ -210,7 +221,7 @@
       <div class="card">
         <h2>Duplicate channels</h2>
         <label class="row" style="gap:10px;align-items:center"><input type="checkbox" id="mergeDup" style="width:auto;flex:none"> Merge duplicate channels</label>
-        <p class="muted small">Channels in the same group with the same guide ID and name (ignoring tags like FHD, 720p or backup) become one row. The TV plays the best stream — highest resolution, then frame rate — and falls back to the others if it fails. Hold OK on a channel to pick a stream yourself. Changing this refreshes your playlists.</p>
+        <p class="muted small">Channels in the same group with the same guide ID and name (ignoring tags like FHD, 720p or backup) become one row. The TV plays the best stream — highest resolution, then frame rate — and falls back to the others if it fails. Hold OK on a channel to pick a stream yourself. Changing this downloads your playlists again, once nothing is playing.</p>
       </div>
     </section>
     <!-- Guide: Sky layout and backup listings -->
@@ -245,11 +256,20 @@
         <p class="muted small">Competitions shown on the Sports screen (fixtures from ESPN, free). Each one is a tab; My teams covers all of them.</p>
         <div id="compList" class="row" style="flex-wrap:wrap;gap:8px 18px"></div>
       </div>
+      <div class="card">
+        <h2>My teams</h2>
+        <p class="muted small">Their matches come together under My teams on the Sports screen. Clubs from the competitions ticked above.</p>
+        <div class="chips" id="teamMine"></div>
+        <input id="teamQ" type="search" placeholder="Find a club">
+        <ul class="list" id="teamList"></ul>
+        <p class="muted small" id="teamInfo"></p>
+      </div>
     </section>
     <!-- Home Assistant -->
     <section id="ha">
       <div class="card">
         <h2>MQTT (Home Assistant discovery)</h2>
+        <p class="small" id="mStatus" hidden></p>
         <label class="row" style="color:var(--text)"><span>Enabled</span><input type="checkbox" id="mEnabled" style="width:auto;flex:none"></label>
         <label>Broker host</label><input id="mHost" placeholder="homeassistant.local">
         <label>Port</label><input id="mPort" type="number" value="1883">
@@ -294,25 +314,39 @@
           <option value="12">12 hours</option>
         </select>
         <p class="muted small">Ferry asks, waits a minute for any button, then stops the stream and shows the guide — so a TV left on all night isn't streaming to nobody.</p>
+        <label>Guide rows</label>
+        <select id="dRows">
+          <option value="">Compact: about ten channels on screen</option>
+          <option value="1">Comfortable: bigger rows and text</option>
+        </select>
         <label>Diagnostics</label>
         <div class="actions"><a class="btn" id="dLog" href="#" target="_blank">View Ferry's log</a> <a class="btn" id="dCrash" href="#" target="_blank">Last crash</a></div>
       </div>
       <div class="card">
+        <h2>Version</h2>
+        <p id="uStatus"></p>
+        <div class="actions"><button class="btn" id="uInstall" hidden>Update</button><button class="btn ghost" id="uCheck">Check for updates</button></div>
+      </div>
+      <div class="card">
         <h2>Backup &amp; sync</h2>
-        <p class="muted small">Copy this Ferry's setup to another box: playlists and logins, options, Sky layout, groups, favourites and channel order.
+        <p class="muted small">Copy this Ferry's setup to another box: playlists, options, Sky layout, groups, favourites and channel order, picked streams, My teams and competitions.
           Export here, then open the other Ferry's web page and import the file. The other box keeps its own name, pairing and Home Assistant identity, and downloads its own guide.</p>
-        <label class="row" style="gap:10px;align-items:center"><input type="checkbox" id="bSecrets" style="width:auto;flex:none"> Include passwords (playlist logins and the MQTT password)</label>
-        <p class="muted small">Left out unless you tick the box. Without them, playlists the other box already has keep their logins; new ones need the password entered there. With them, keep the file private.</p>
+        <label class="row" style="gap:10px;align-items:center"><input type="checkbox" id="bSecrets" style="width:auto;flex:none"> Include logins (passwords, usernames and private links)</label>
+        <p class="muted small">Left out unless you tick the box. Without them, playlists the other box already has keep their logins; new ones need the login or link entered there. With them, keep the file private.</p>
         <div class="actions">
           <button class="btn" id="bExport">Export settings</button>
           <button class="btn" id="bImport">Import settings…</button>
           <input type="file" id="bFile" accept="application/json,.json" hidden>
         </div>
-        <p class="small muted" id="bResult"></p>
+        <p class="small" id="bResult" role="status"></p>
+        <div id="bUndoBox" hidden>
+          <p class="small muted" id="bUndoText"></p>
+          <div class="actions"><button class="btn ghost" id="bUndo">Undo last import</button></div>
+        </div>
       </div>
       <div class="card">
         <h2>Keep in sync</h2>
-        <p class="muted small">Make this box follow another Ferry: it copies the other box's setup now, then checks every 15 minutes and picks up any changes.
+        <p class="muted small">Make this box follow another Ferry: it takes over the other box's setup now, then checks every 15 minutes and picks up any changes.
           Changes made here are overwritten, so make them on the box you follow.</p>
         <div id="syncOn" hidden>
           <p id="syncStatus"></p>
@@ -338,7 +372,7 @@
     </section>
   </main>
 </div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 
 <script>
 (() => {
@@ -349,7 +383,7 @@
     return n;
   };
   // Icons as SVG (the same shapes as the TV app), so they look the same on every phone.
-  const ICONS = {"star": "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z", "starOutline": "M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z", "hidden": "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z", "visible": "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z", "play": "M8 5v14l11-7z", "pause": "M6 19h4V5H6v14zm8-14v14h4V5h-4z", "stop": "M6 6h12v12H6z", "up": "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z", "down": "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z", "check": "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z", "refresh": "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z", "edit": "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z", "close": "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", "last": "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"};
+  const ICONS = {"star": "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z", "starOutline": "M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z", "hidden": "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z", "visible": "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z", "play": "M8 5v14l11-7z", "pause": "M6 19h4V5H6v14zm8-14v14h4V5h-4z", "stop": "M6 6h12v12H6z", "up": "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z", "down": "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z", "check": "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z", "refresh": "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z", "edit": "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z", "close": "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", "top": "M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z", "last": "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"};
   const icon = (name) => {
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
@@ -364,31 +398,74 @@
 
   const toast = (msg) => {
     const t = $("toast"); t.textContent = msg; t.style.display = "block";
-    clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", 2500);
+    clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", Math.max(2500, msg.length * 60));
   };
 
+  // Shown while the TV doesn't answer.
+  const reached = (yes) => { $("lost").hidden = yes; };
+
+  // [wait]: seconds before giving up on an answer.
   async function api(path, opts = {}) {
-    const res = await fetch("/api" + path, {
-      method: opts.method || "GET",
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
-    if (res.status === 401 && path !== "/pair") { store.set(null); token = null; showPair(); throw new Error("Not paired"); }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), (opts.wait || 60) * 1000);
+    let res, data;
+    try {
+      res = await fetch("/api" + path, {
+        method: opts.method || "GET", signal: stop.signal,
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      data = await res.json().catch(e => { if (stop.signal.aborted) throw e; return {}; });
+    } catch (e) {
+      reached(false);
+      throw new Error(stop.signal.aborted ? "The TV took too long to answer" : "Can't reach the TV");
+    } finally { clearTimeout(timer); }
+    reached(true);
+    if (res.status === 401 && path !== "/pair") { unpaired(); throw new Error("Not paired"); }
+    if (!res.ok) throw new Error(data.error || res.statusText || `The TV answered with an error (${res.status})`);
     return data;
   }
 
+  // Every button and switch goes through this: a failure is said, and [undo] puts back what was shown.
+  async function act(work, undo) {
+    try { await work(); return true; } catch (e) { undo?.(); toast(e.message); return false; }
+  }
+
+  // A switch or list that saves itself, and goes back when it couldn't. put() shows a value without saving it.
+  const box = (input) => input.type === "checkbox";
+  const put = (input, v) => { input.was = v; if (box(input)) input.checked = v; else input.value = v; };
+  function saves(input, body, said = "Saved") {
+    input.onchange = async () => {
+      const v = box(input) ? input.checked : input.value;
+      if (await act(() => api("/options", { method: "PUT", body: body(v) }), () => put(input, input.was))) { input.was = v; toast(said); }
+    };
+  }
+
+  // Looks at [what] again in [seconds], as long as the tab [where] is still open.
+  const waits = {};
+  let tab = "now";
+  function again(what, where, seconds, work) {
+    clearTimeout(waits[what]);
+    waits[what] = setTimeout(() => {
+      if (tab !== where) return;
+      if (document.hidden) again(what, where, seconds, work); else work().catch(() => again(what, where, seconds, work));
+    }, seconds * 1000);
+  }
+
+  // What has been changed here and not saved yet. Coming back to a tab leaves these as they are.
+  const unsaved = new Set();
+  const edits = (what, ...ids) => ids.forEach(id => $(id).addEventListener("input", () => unsaved.add(what)));
+  window.addEventListener("beforeunload", (e) => { if (unsaved.size && token) { e.preventDefault(); e.returnValue = ""; } });
+
   // ---------- Pairing
   function showPair() { $("app").hidden = true; $("pair").hidden = false; $("pin").focus(); }
+  function unpaired() { store.set(null); token = null; ws?.close(); showPair(); }
   async function pair(pin) {
     $("pairErr").textContent = "";
     try {
       const r = await api("/pair", { method: "POST", body: { pin } });
       token = r.token; store.set(token);
-      history.replaceState(null, "", "/");
       start();
-    } catch (e) { $("pairErr").textContent = e.message; }
+    } catch (e) { showPair(); $("pairErr").textContent = e.message; }
   }
   $("pairBtn").onclick = () => pair($("pin").value);
   $("pin").onkeydown = (e) => { if (e.key === "Enter") pair($("pin").value); };
@@ -397,14 +474,18 @@
   const loaders = {};
   $("tabs").onclick = (e) => {
     const b = e.target.closest("button[data-tab]"); if (!b) return;
+    tab = b.dataset.tab;
     document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
     document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
-    loaders[b.dataset.tab]?.();
+    loaders[tab]?.()?.catch(e => toast(e.message));
   };
 
   // ---------- Now playing
   const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  let shown = null;
   function renderStatus(s) {
+    shown = s;
+    $("npBlocked").hidden = s.canOpen !== false;
     $("devName").textContent = s.deviceName;
     $("npState").textContent = s.state[0].toUpperCase() + s.state.slice(1) + (s.error ? ` · ${s.error}` : "");
     $("npChannel").textContent = s.channel ? s.channel.name : "Nothing playing";
@@ -412,16 +493,57 @@
     $("npProg").textContent = s.programme ? `${fmtTime(s.programmeStart)}–${fmtTime(s.programmeEnd)}  ${s.programme}` : "";
     const has = s.programmeStart && s.programmeEnd;
     $("npBarWrap").hidden = !has;
-    if (has) $("npBar").style.width = Math.min(100, Math.max(0, (Date.now() - s.programmeStart) / (s.programmeEnd - s.programmeStart) * 100)) + "%";
+    tick();
     $("npNext").textContent = s.next ? `Next ${fmtTime(s.nextStart)}  ${s.next}` : "";
     $("npLink").textContent = s.channel ? `Current channel: ${s.channel.tvgId ? "ferry://tvg/" + s.channel.tvgId : "ferry://channel/" + s.channel.id}` : "";
   }
-  function connectWs() {
-    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws?token=${encodeURIComponent(token)}`);
-    ws.onmessage = (m) => renderStatus(JSON.parse(m.data));
-    ws.onclose = () => { if (token) setTimeout(connectWs, 3000); };
+  function tick() {
+    const s = shown;
+    if (s?.programmeStart && s.programmeEnd) $("npBar").style.width = Math.min(100, Math.max(0, (Date.now() - s.programmeStart) / (s.programmeEnd - s.programmeStart) * 100)) + "%";
   }
-  document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => api("/key", { method: "POST", body: { key: b.dataset.key } }).catch(e => toast(e.message)));
+  setInterval(tick, 5000);
+  let ws = null, wsTimer;
+  function connectWs() {
+    clearTimeout(wsTimer);
+    if (ws) { ws.onclose = null; ws.close(); }
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws?token=${encodeURIComponent(token)}`);
+    ws.onmessage = (m) => { reached(true); renderStatus(JSON.parse(m.data)); };
+    ws.onclose = () => { if (token) wsTimer = setTimeout(connectWs, 3000); };
+  }
+  // The socket only speaks when something changes, and a TV that has gone to sleep doesn't close it.
+  let asking = false;
+  async function ask() {
+    if (!token || document.hidden || asking) return;
+    asking = true;
+    try { renderStatus(await api("/status", { wait: 6 })); } catch {}
+    asking = false;
+  }
+  setInterval(ask, 10000);
+  document.addEventListener("visibilitychange", ask);
+  const press = (b, work) => async () => { b.disabled = true; await act(work); b.disabled = false; };
+  document.querySelectorAll("[data-key]").forEach(b => b.onclick = press(b, () => api("/key", { method: "POST", body: { key: b.dataset.key } })));
+  const playButton = (title, name, path, body) => {
+    const b = el("button", { className: "icon", title, ariaLabel: title }, icon("play"));
+    b.onclick = press(b, async () => { await api(path, { method: "POST", body }); toast(`Playing ${name}`); });
+    return b;
+  };
+
+  // ---------- Reminders
+  const fmtWhen = (ms) => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  async function loadReminders() {
+    const list = await api("/reminders");
+    $("remCard").hidden = !list.length;
+    $("remList").replaceChildren(...list.map(r => {
+      const cancel = el("button", { className: "btn ghost", ariaLabel: `Cancel the reminder for ${r.title}` }, "Cancel");
+      cancel.onclick = async () => {
+        cancel.disabled = true;
+        if (await act(() => api("/reminders/cancel", { method: "POST", body: { channelId: r.channelId, start: r.start, fixtureId: r.fixtureId } }))) toast("Reminder cancelled");
+        loadReminders().catch(() => { cancel.disabled = false; });
+      };
+      return el("li", {}, el("div", { className: "grow" }, el("div", {}, r.title), el("div", { className: "small muted" }, `${fmtWhen(r.start)} · ${r.channel}`)), cancel);
+    }));
+  }
+  loaders.now = async () => { ask(); await loadReminders(); };
 
   // ---------- Sources
   let srcType = "M3U", editing = null;
@@ -450,7 +572,7 @@
   async function checkBbc(region) {
     toast("Checking BBC streams from the TV…");
     try {
-      const res = await api(`/bbc/check?region=${encodeURIComponent(region)}`);
+      const res = await api(`/bbc/check?region=${encodeURIComponent(region)}`, { wait: 180 });
       const ok = res.filter(r => r.ok).length;
       alert(`${ok} of ${res.length} BBC channels available\n\n` +
         res.map(r => `${r.ok ? "OK" : "Failed"}: ${r.channel}${r.ok ? ` (${r.service})` : ` — ${r.detail}`}`).join("\n"));
@@ -474,24 +596,35 @@
     try {
       if (editing) await api(`/sources/${editing}`, { method: "PUT", body });
       else await api("/sources", { method: "POST", body });
-      toast(editing ? "Saved — refreshing" : "Added — importing channels");
-      resetForm(); loadSources(); setTimeout(loadSources, 5000);
+      toast(editing ? "Saved" : "Added: downloading its channels");
+      resetForm(); await loadSources();
     } catch (e) { toast(e.message); }
   };
+  // How a playlist is doing: what it is up to now, then what went wrong last time.
+  function sourceState(s) {
+    const count = `${s.channelCount.toLocaleString()} channels`, when = s.lastRefreshed ? new Date(s.lastRefreshed).toLocaleString() : "";
+    const lines = [];
+    if (s.refreshing) lines.push([s.lastRefreshed ? "Refreshing…" : "Downloading channels and guide…", "muted"]);
+    else if (s.waiting) lines.push(["Will be downloaded once nothing is playing on the TV", "muted"]);
+    if (s.lastError) lines.push([s.needsLogin ? s.lastError : `${s.refreshing ? "Last time" : "Error"}: ${s.lastError}`, "bad"]);
+    if (s.lastRefreshed) lines.push([s.lastError ? `Using ${count} from ${when}` : `${count} · updated ${when}`, "muted"]);
+    else if (!lines.length) lines.push(["Not downloaded yet", "muted"]);
+    return lines;
+  }
   async function loadSources() {
     const list = await api("/sources");
     $("srcEmpty").hidden = list.length > 0;
+    const button = (title, name, work) => { const b = el("button", { className: "icon", title, ariaLabel: title }, icon(name)); b.onclick = press(b, work); return b; };
     $("srcList").replaceChildren(...list.map(s => el("li", {},
       el("div", { className: "grow" },
         el("div", {}, s.name, " ", el("span", { className: "pill" }, { XTREAM: "Xtream", BBC: "BBC", M3U: "M3U" }[s.type] || s.type)),
-        el("div", { className: "small " + (s.lastError ? "bad" : "muted") },
-          s.lastError ? `Error: ${s.lastError}` :
-          s.lastRefreshed ? `${s.channelCount} channels · updated ${new Date(s.lastRefreshed).toLocaleString()}` : "Importing…")),
-      el("button", { className: "icon", title: "Refresh", onclick: async () => { await api(`/sources/${s.id}/refresh`, { method: "POST" }); toast("Refreshing"); setTimeout(loadSources, 4000); } }, icon("refresh")),
-      s.type === "BBC" ? el("button", { className: "icon", title: "Check BBC streams", onclick: () => checkBbc(s.url) }, icon("check")) : "",
-      el("button", { className: "icon", title: "Edit", onclick: () => edit(s) }, icon("edit")),
-      el("button", { className: "icon", title: "Delete", onclick: async () => { if (confirm(`Delete ${s.name} and its channels?`)) { await api(`/sources/${s.id}`, { method: "DELETE" }); loadSources(); } } }, icon("close")),
+        ...sourceState(s).map(([text, look]) => el("div", { className: "small " + look, style: "white-space:normal" }, text))),
+      button("Refresh", "refresh", async () => { await api(`/sources/${s.id}/refresh`, { method: "POST" }); await loadSources(); }),
+      s.type === "BBC" ? button("Check BBC streams", "check", () => checkBbc(s.url)) : "",
+      button("Edit", "edit", async () => edit(s)),
+      button("Delete", "close", async () => { if (confirm(`Delete ${s.name} and its channels?`)) { await api(`/sources/${s.id}`, { method: "DELETE" }); await loadSources(); } }),
     )));
+    if (list.some(s => s.refreshing)) again("sources", "sources", 3, loadSources); else if (list.some(s => s.waiting)) again("sources", "sources", 15, loadSources);
   }
   function edit(s) {
     editing = s.id; setType(s.type);
@@ -502,41 +635,73 @@
     $("srcFormTitle").textContent = `Edit ${s.name}`; $("srcSave").textContent = "Save"; $("srcCancel").hidden = false;
     $("sName").scrollIntoView({ behavior: "smooth", block: "center" });
   }
-  async function loadBackup() {
-    const o = await api("/options");
-    $("bkUrls").value = o.backupEpgUrls.join("\n");
-    $("bkSports").checked = o.sportsGuides;
-    $("compList").innerHTML = "";
-    for (const c of (o.allCompetitions || [])) {
-      const l = document.createElement("label"); l.className = "row"; l.style.cssText = "gap:8px;align-items:center;width:auto";
-      const i = document.createElement("input"); i.type = "checkbox"; i.style.cssText = "width:auto;flex:none"; i.checked = o.competitions.includes(c.name);
-      i.onchange = () => {
-        const names = [...$("compList").querySelectorAll("input")].filter(x => x.checked).map(x => x.dataset.name);
-        api("/options", { method: "PUT", body: { competitions: names } }).then(() => toast("Saved")).catch(e => toast(e.message));
-      };
-      i.dataset.name = c.name;
-      l.append(i, document.createTextNode(c.label));
-      $("compList").append(l);
-    }
+  async function loadBackup() { showBackup(await api("/options")); }
+  function showBackup(o) {
+    if (!unsaved.has("feeds")) $("bkUrls").value = o.backupEpgUrls.join("\n");
+    put($("bkSports"), o.sportsGuides);
     const g = o.guideGaps;
-    $("bkStatus").textContent = !g ? "" :
-      `Last fill: ${g.missing.toLocaleString()} channels had no listings · Sky filled ${g.fromSky} · backup feeds filled ${g.fromBackup} · sports guides filled ${g.fromSportsGuides || 0} sports channels` +
-      (g.errors.length ? ` · ${g.errors.join("; ")}` : "");
+    $("bkStatus").textContent = [
+      o.guideWorking ? "Filling gaps now…" : o.guideWaiting ? "Gaps will be filled once nothing is playing on the TV." : "",
+      !g ? "" : `Last fill: ${g.missing.toLocaleString()} channels had no listings · Sky filled ${g.fromSky} · backup feeds filled ${g.fromBackup} · sports guides filled ${g.fromSportsGuides || 0} sports channels` +
+        (g.errors.length ? ` · ${g.errors.join("; ")}` : ""),
+    ].filter(Boolean).join(" ");
+    if (o.guideWorking || o.guideWaiting) again("gaps", "guide", o.guideWorking ? 5 : 15, loadBackup);
   }
-  $("bkSave").onclick = async () => {
-    try { await api("/options", { method: "PUT", body: { backupEpgUrls: $("bkUrls").value.split("\n") } }); toast("Saved — filling gaps in the background"); setTimeout(loadBackup, 4000); }
-    catch (e) { toast(e.message); }
+  edits("feeds", "bkUrls");
+  $("bkSave").onclick = press($("bkSave"), async () => {
+    const o = await api("/options", { method: "PUT", body: { backupEpgUrls: $("bkUrls").value.split("\n") } });
+    unsaved.delete("feeds"); showBackup(o); toast("Saved");
+  });
+  $("bkSports").onchange = async () => {
+    await act(async () => { showBackup(await api("/options", { method: "PUT", body: { sportsGuides: $("bkSports").checked } })); toast("Saved"); }, () => put($("bkSports"), $("bkSports").was));
   };
-  $("bkSports").onchange = () => api("/options", { method: "PUT", body: { sportsGuides: $("bkSports").checked } })
-    .then(() => toast("Saved — filling guides in the background")).catch(e => toast(e.message));
-  $("bkFill").onclick = async () => {
-    $("bkFill").disabled = true; toast("Filling guide gaps…");
-    try { await api("/guide/fill", { method: "POST" }); await loadBackup(); toast("Done"); } catch (e) { toast(e.message); }
-    $("bkFill").disabled = false;
-  };
-  loaders.sources = () => { loadSources(); };
-  loaders.guide = () => { loadSky().catch(e => { $("skyStatus").textContent = e.message; }); loadBackup().catch(() => {}); };
-  loaders.sports = () => { loadBackup().catch(e => toast(e.message)); };
+  $("bkFill").onclick = press($("bkFill"), async () => {
+    toast("Filling guide gaps…");
+    showBackup(await api("/guide/fill", { method: "POST", wait: 900 })); toast("Done");
+  });
+  loaders.sources = loadSources;
+  loaders.guide = async () => { loadSky().catch(e => { $("skyStatus").textContent = e.message; }); await loadBackup(); };
+
+  // ---------- Sports: competitions and My teams
+  let teams = [], mine = new Set();
+  async function loadSports() {
+    const o = await api("/options");
+    mine = new Set(o.myTeams);
+    $("compList").replaceChildren(...o.allCompetitions.map(c => {
+      const i = el("input", { type: "checkbox", style: "width:auto;flex:none" });
+      i.dataset.name = c.name; put(i, o.competitions.includes(c.name));
+      saves(i, () => ({ competitions: [...$("compList").querySelectorAll("input")].filter(x => x.checked).map(x => x.dataset.name) }));
+      i.addEventListener("change", () => again("teams", "sports", 1, loadTeams));
+      return el("label", { className: "row", style: "gap:8px;align-items:center;width:auto" }, i, c.label);
+    }));
+    renderTeams();
+    await loadTeams();
+  }
+  async function loadTeams() {
+    if (!teams.length) $("teamInfo").textContent = "Loading clubs…";
+    try { teams = await api("/football/teams"); } finally { renderTeams(); }
+  }
+  async function toggleTeam(t) {
+    const was = new Set(mine);
+    mine.has(t.id) ? mine.delete(t.id) : mine.add(t.id);
+    renderTeams();
+    await act(() => api("/options", { method: "PUT", body: { myTeams: [...mine] } }), () => { mine = was; renderTeams(); });
+  }
+  function renderTeams() {
+    const chosen = teams.filter(t => mine.has(t.id)), others = mine.size - chosen.length;
+    $("teamMine").replaceChildren(...chosen.map(t => el("button", { className: "chip on", title: `Remove ${t.name}`, onclick: () => toggleTeam(t) }, `${t.name} ×`)));
+    const q = $("teamQ").value.trim().toLowerCase(), found = q ? teams.filter(t => t.name.toLowerCase().includes(q)).slice(0, 12) : [];
+    $("teamList").replaceChildren(...found.map(t => {
+      const on = mine.has(t.id), label = on ? `Remove ${t.name} from My teams` : `Add ${t.name} to My teams`;
+      return el("li", {}, t.logo ? el("img", { className: "logo", src: t.logo, alt: "", loading: "lazy" }) : el("span", { className: "logo" }), el("div", { className: "grow" }, el("div", {}, t.name)),
+        el("button", { className: "icon" + (on ? " on" : ""), title: label, ariaLabel: label, onclick: () => toggleTeam(t) }, icon(on ? "star" : "starOutline")));
+    }));
+    $("teamInfo").textContent = !teams.length ? "No clubs to show. Tick a competition above, or try again later."
+      : q && !found.length ? "No club by that name in the ticked competitions."
+      : others > 0 ? `${others} more in My teams, from competitions that aren't ticked.` : "";
+  }
+  $("teamQ").oninput = renderTeams;
+  loaders.sports = loadSports;
 
   // ---------- Channels
   // The list loads as you scroll: the next 100 arrive when the end comes into view.
@@ -549,15 +714,16 @@
   function channelRow(c) {
     const fav = el("button", { className: "icon" + (c.favourite ? " on" : ""), title: "Favourite", ariaLabel: "Favourite" }, icon(c.favourite ? "star" : "starOutline"));
     const hide = el("button", { className: "icon" + (c.hidden ? " on" : ""), title: c.hidden ? "Hidden" : "Visible", ariaLabel: "Hide or show" }, icon(c.hidden ? "hidden" : "visible"));
-    fav.onclick = async () => {
-      c.favourite = !c.favourite; await api(`/channels/${c.id}`, { method: "PATCH", body: { favourite: c.favourite } });
-      fav.className = "icon" + (c.favourite ? " on" : ""); fav.replaceChildren(icon(c.favourite ? "star" : "starOutline"));
+    const flip = (b, key, paint) => async () => {
+      const set = (v) => { c[key] = v; paint(); };
+      b.disabled = true; set(!c[key]);
+      const ok = await act(() => api(`/channels/${c.id}`, { method: "PATCH", body: { [key]: c[key] } }), () => set(!c[key]));
+      b.disabled = false;
+      if (ok && key === "favourite") loaders.favs().catch(() => {});
     };
-    hide.onclick = async () => {
-      c.hidden = !c.hidden; await api(`/channels/${c.id}`, { method: "PATCH", body: { hidden: c.hidden } });
-      hide.className = "icon" + (c.hidden ? " on" : ""); hide.title = c.hidden ? "Hidden" : "Visible"; hide.replaceChildren(icon(c.hidden ? "hidden" : "visible"));
-    };
-    const play = el("button", { className: "icon", title: "Play on TV", ariaLabel: "Play on TV", onclick: () => api("/play", { method: "POST", body: { channelId: c.id } }).then(() => toast(`Playing ${c.name}`)).catch(e => toast(e.message)) }, icon("play"));
+    fav.onclick = flip(fav, "favourite", () => { fav.className = "icon" + (c.favourite ? " on" : ""); fav.replaceChildren(icon(c.favourite ? "star" : "starOutline")); });
+    hide.onclick = flip(hide, "hidden", () => { hide.className = "icon" + (c.hidden ? " on" : ""); hide.title = c.hidden ? "Hidden" : "Visible"; hide.replaceChildren(icon(c.hidden ? "hidden" : "visible")); });
+    const play = playButton("Play on TV", c.name, "/play", { channelId: c.id });
     const logo = c.logo ? el("img", { className: "logo", src: c.logo, loading: "lazy", alt: "" }) : el("span", { className: "logo" });
     return el("li", {}, logo,
       el("div", { className: "grow" }, el("div", {}, c.name), el("div", { className: "small muted" }, [c.group, c.tvgId, c.streams > 1 ? `${c.streams} streams` : null].filter(Boolean).join(" · "))),
@@ -581,11 +747,19 @@
   new IntersectionObserver((entries) => {
     if (entries[0].isIntersecting && chOffset < chTotal) loadChannels(false).catch(e => toast(e.message));
   }, { rootMargin: "600px" }).observe($("chMore"));
-  $("chQ").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => loadChannels(), 250); };
-  $("chGroup").onchange = () => loadChannels();
-  $("hideGroup").onclick = async () => { await api("/groups/hidden", { method: "POST", body: { group: $("chGroup").value, hidden: true } }); loadChannels(); };
-  $("showGroup").onclick = async () => { await api("/groups/hidden", { method: "POST", body: { group: $("chGroup").value, hidden: false } }); loadChannels(); };
-  loaders.channels = () => { loadGroups(); loadChannels(); loaders.groups(); loaders.favs(); loadProviderCats().catch(e => toast(e.message)); };
+  const reloadChannels = () => loadChannels().catch(e => toast(e.message));
+  $("chQ").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(reloadChannels, 250); };
+  $("chGroup").onchange = reloadChannels;
+  const setGroup = (hidden) => async () => {
+    const group = $("chGroup").value;
+    await api("/groups/hidden", { method: "POST", body: { group, hidden } });
+    // The same switch as "Use" below: keep the two saying the same.
+    hidden ? picked.delete(group) : picked.add(group);
+    renderGroups(); toast(hidden ? "Hidden" : "Shown"); await loadChannels();
+  };
+  $("hideGroup").onclick = press($("hideGroup"), setGroup(true));
+  $("showGroup").onclick = press($("showGroup"), setGroup(false));
+  loaders.channels = async () => { await Promise.all([loadGroups(), loadChannels(), loaders.groups(), loaders.favs(), loadProviderCats()]); };
 
   // ---------- Provider lists (every stream as the source sends it)
   let pvCats = [], pvGen = 0, pvTimer;
@@ -604,8 +778,7 @@
     }
   }
   function providerRow(s) {
-    const play = el("button", { className: "icon", title: "Play this stream on the TV", ariaLabel: "Play this stream on the TV",
-      onclick: () => api("/provider/play", { method: "POST", body: { id: s.id } }).then(() => toast(`Playing ${s.name}`)).catch(e => toast(e.message)) }, icon("play"));
+    const play = playButton("Play this stream on the TV", s.name, "/provider/play", { id: s.id });
     const logo = s.logo ? el("img", { className: "logo", src: s.logo, loading: "lazy", alt: "" }) : el("span", { className: "logo" });
     const info = [s.group, s.quality, s.tvgId ? `guide ${s.tvgId}` : "no guide id", s.backup ? "backup stream" : null, s.hidden ? "hidden" : null];
     return el("li", {}, logo,
@@ -638,32 +811,29 @@
   $("pvCat").onchange = () => { $("pvQ").value = ""; loadProviderStreams().catch(e => toast(e.message)); };
 
   // ---------- Duplicate merging
-  async function loadOptions() {
-    const o = await api("/options");
-    $("mergeDup").checked = o.mergeDuplicates;
-  }
-  $("mergeDup").onchange = async () => {
-    try {
-      await api("/options", { method: "PUT", body: { mergeDuplicates: $("mergeDup").checked } });
-      toast("Saved — refreshing playlists");
-    } catch (e) { toast(e.message); loadOptions(); }
-  };
+  async function loadOptions() { put($("mergeDup"), (await api("/options")).mergeDuplicates); }
+  saves($("mergeDup"), (v) => ({ mergeDuplicates: v }), "Saved: your playlists are downloaded again once nothing is playing");
 
   // ---------- Sky layout
   let sky = null, skyExtras = new Set();
   async function loadSky() {
-    sky = await api("/sky");
-    skyExtras = new Set(sky.extraGroups);
-    $("skyOn").checked = sky.enabled;
-    $("skyRegion").replaceChildren(...sky.regions.map(r => el("option", { value: r.id }, `${r.name} (${r.id})`)));
-    $("skyRegion").value = sky.region;
+    sky = await api("/sky", { wait: 180 });
+    if (!unsaved.has("groups")) skyExtras = new Set(sky.extraGroups);
+    if (!unsaved.has("sky")) {
+      $("skyOn").checked = sky.enabled;
+      $("skyRegion").replaceChildren(...sky.regions.map(r => el("option", { value: r.id }, `${r.name} (${r.id})`)));
+      $("skyRegion").value = sky.region;
+    }
     renderSky();
   }
+  edits("sky", "skyOn", "skyRegion");
   function renderSky() {
     if (!sky) return;
     $("skyStatus").textContent = !sky.enabled ? "Off — the guide uses your provider's groups."
       : sky.error ? `Couldn't load Sky's channel list: ${sky.error}`
-      : `Matched ${sky.matched} of ${sky.total} Sky channels.`;
+      : (sky.total ? `Matched ${sky.matched} of ${sky.total} Sky channels. ` : "") +
+        (sky.working ? "Matching now…" : sky.waiting ? "Will be matched again once nothing is playing on the TV." : "");
+    if (sky.working || sky.waiting) again("sky", "guide", sky.working ? 5 : 15, loadSky);
     $("skyMissingBox").hidden = !sky.enabled || !sky.unmatched.length;
     $("skyMissing").replaceChildren(...sky.unmatched.map(c => skyPickRow(c.number, c.title)));
     $("skyNotes").replaceChildren(...(sky.enabled ? sky.notes : []).map(n => {
@@ -676,7 +846,7 @@
     renderGroups();
   }
   async function skyOverride(number, channelId) {
-    try { sky = await api("/sky/override", { method: "PUT", body: { number, channelId } }); renderSky(); toast(channelId ? "Matched" : "Cleared"); }
+    try { sky = await api("/sky/override", { method: "PUT", wait: 180, body: { number, channelId } }); renderSky(); toast(channelId ? "Matched" : "Cleared"); }
     catch (e) { toast(e.message); }
   }
   // One unmatched Sky channel with a search box to pick the playlist channel that carries it.
@@ -686,7 +856,8 @@
     let timer;
     q.oninput = () => { clearTimeout(timer); timer = setTimeout(async () => {
       if (q.value.trim().length < 2) { results.replaceChildren(); return; }
-      const page = await api(`/channels?q=${encodeURIComponent(q.value.trim())}&limit=8`);
+      let page;
+      try { page = await api(`/channels?q=${encodeURIComponent(q.value.trim())}&limit=8`); } catch (e) { results.textContent = e.message; return; }
       results.replaceChildren(...page.items.map(c => el("div", { className: "row", style: "gap:8px;align-items:center" },
         el("span", { className: "grow" }, c.name), el("span", { className: "muted small" }, c.group || ""),
         el("button", { className: "btn ghost", style: "flex:none", onclick: () => skyOverride(number, c.id) }, "Use"))));
@@ -696,18 +867,16 @@
     return el("div", { style: "margin:6px 0" },
       el("div", { className: "row", style: "gap:8px;align-items:center" }, el("span", { className: "grow" }, `${number} ${title}`), pick), q, results);
   }
-  $("skySave").onclick = async () => {
-    $("skySave").disabled = true;
-    try {
-      sky = await api("/sky", { method: "PUT", body: { enabled: $("skyOn").checked, region: Number($("skyRegion").value), extraGroups: [...skyExtras] } });
-      toast(sky.enabled ? `Sky layout on — ${sky.matched} channels matched` : "Sky layout off");
-      renderSky();
-    } catch (e) { toast(e.message); }
-    $("skySave").disabled = false;
-  };
+  $("skySave").onclick = press($("skySave"), async () => {
+    // Own sections are saved with the groups they belong to.
+    sky = await api("/sky", { method: "PUT", wait: 180, body: { enabled: $("skyOn").checked, region: Number($("skyRegion").value), extraGroups: sky ? sky.extraGroups : [] } });
+    unsaved.delete("sky");
+    toast(!sky.enabled ? "Sky layout off" : sky.waiting ? "Saved: channels are matched once nothing is playing" : `Sky layout on: ${sky.matched} channels matched`);
+    renderSky();
+  });
 
   // ---------- Groups ("show only these")
-  let groups = [], picked = new Set(), groupsDirty = false;
+  let groups = [], picked = new Set();
   // Providers usually prefix groups by country/region: "UK | Sports", "US | News".
   const prefixOf = (n) => { const i = n.indexOf(" | "); return i > 0 && i <= 8 ? n.slice(0, i).trim() : null; };
   function groupsShown() {
@@ -748,42 +917,61 @@
   function summary() {
     const chosen = groups.filter(g => picked.has(g.name));
     $("grpSummary").textContent = `${chosen.length} of ${groups.length} groups · ${chosen.reduce((a, g) => a + g.count, 0).toLocaleString()} channels`;
-    $("grpSave").disabled = !groupsDirty;
+    $("grpSave").disabled = !unsaved.has("groups");
   }
-  function dirty(rerender = true) { groupsDirty = true; rerender ? renderGroups() : summary(); }
+  function dirty(rerender = true) { unsaved.add("groups"); rerender ? renderGroups() : summary(); }
   $("grpQ").oninput = renderGroups;
   $("grpAll").onclick = () => { groupsShown().forEach(g => picked.add(g.name)); dirty(); };
   $("grpNone").onclick = () => { groupsShown().forEach(g => picked.delete(g.name)); dirty(); };
   $("grpSave").onclick = async () => {
     $("grpSave").disabled = true;
-    try {
-      await api("/groups/visible", { method: "PUT", body: { visible: [...picked] } });
-      if (sky) sky = await api("/sky", { method: "PUT", body: { enabled: sky.enabled, region: sky.region, extraGroups: [...skyExtras].filter(g => picked.has(g)) } });
-      groupsDirty = false; summary(); toast("Saved — the TV updates straight away");
-    } catch (e) { toast(e.message); $("grpSave").disabled = false; }
+    await act(async () => {
+      await api("/groups/visible", { method: "PUT", wait: 180, body: { visible: [...picked] } });
+      const own = [...skyExtras].filter(g => picked.has(g)), had = new Set(sky?.extraGroups);
+      if (sky && (own.length !== had.size || own.some(g => !had.has(g))))
+        sky = await api("/sky", { method: "PUT", wait: 180, body: { enabled: sky.enabled, region: sky.region, extraGroups: own } });
+      unsaved.delete("groups"); toast("Saved: the TV updates straight away");
+    });
+    summary(); // still ticked as they were, and Save still there, if it failed
   };
   loaders.groups = async () => {
-    loadOptions().catch(() => {});
+    const before = new Set(groups.map(g => g.name));
     groups = await api("/groups/detail");
+    if (!unsaved.has("groups")) picked = new Set(groups.filter(g => !g.hidden).map(g => g.name));
+    else groups.forEach(g => { if (!before.has(g.name) && !g.hidden) picked.add(g.name); }); // new since the ticks were made
+    renderGroups();
+    loadOptions().catch(() => {});
     loadSky().catch(e => { $("skyStatus").textContent = e.message; });
-    picked = new Set(groups.filter(g => !g.hidden).map(g => g.name));
-    groupsDirty = false; renderGroups();
   };
 
   // ---------- Favourites order (buttons rather than drag: works on phones)
   let favs = [];
   function renderFavs() {
+    const button = (title, name, off, go) => el("button", { className: "icon", title, ariaLabel: `${title}`, disabled: off, onclick: go }, icon(name));
     $("favList").replaceChildren(...favs.map((c, i) => el("li", {},
-      el("span", { className: "muted small", style: "width:24px" }, String(i + 1)),
+      el("span", { className: "muted small", style: "width:24px;flex:none" }, String(i + 1)),
       el("div", { className: "grow" }, el("div", {}, c.name)),
-      el("button", { className: "icon", disabled: i === 0, onclick: () => move(i, -1) }, icon("up")),
-      el("button", { className: "icon", disabled: i === favs.length - 1, onclick: () => move(i, 1) }, icon("down")),
+      button("To top", "top", i === 0, () => move(i, 0)),
+      button("Up", "up", i === 0, () => move(i, i - 1)),
+      button("Down", "down", i === favs.length - 1, () => move(i, i + 1)),
     )));
-    if (!favs.length) $("favList").append(el("li", { className: "muted small" }, "Star channels in the Channels tab first."));
+    if (!favs.length) $("favList").append(el("li", { className: "muted small" }, "Star channels in the list above first."));
+    $("favSave").disabled = !unsaved.has("order");
   }
-  function move(i, d) { [favs[i], favs[i + d]] = [favs[i + d], favs[i]]; $("favSave").disabled = false; renderFavs(); }
-  $("favSave").onclick = async () => { await api("/favourites/order", { method: "POST", body: { ids: favs.map(c => c.id) } }); $("favSave").disabled = true; toast("Order saved"); };
-  loaders.favs = async () => { favs = await api("/favourites"); $("favSave").disabled = true; renderFavs(); };
+  function move(from, to) { favs.splice(to, 0, ...favs.splice(from, 1)); unsaved.add("order"); renderFavs(); }
+  $("favSave").onclick = async () => {
+    $("favSave").disabled = true;
+    await act(async () => { await api("/favourites/order", { method: "POST", body: { ids: favs.map(c => c.id) } }); unsaved.delete("order"); toast("Order saved"); });
+    renderFavs();
+  };
+  loaders.favs = async () => {
+    const list = await api("/favourites");
+    if (unsaved.has("order")) { // keep the order being made; new ones go last, ones no longer starred go
+      const at = new Map(favs.map((c, i) => [c.id, i]));
+      list.sort((a, b) => (at.get(a.id) ?? favs.length) - (at.get(b.id) ?? favs.length));
+    }
+    favs = list; renderFavs();
+  };
 
   // ---------- MQTT
   const mqttBody = () => ({
@@ -791,13 +979,20 @@
     username: $("mUser").value, password: $("mPass").value || null,
     discoveryPrefix: $("mPrefix").value, baseTopic: $("mBase").value, tls: $("mTls").checked,
   });
+  edits("mqtt", "mEnabled", "mHost", "mPort", "mTls", "mUser", "mPass", "mPrefix", "mBase");
   loaders.ha = async () => {
     const m = await api("/mqtt");
-    $("mEnabled").checked = m.enabled; $("mHost").value = m.host; $("mPort").value = m.port; $("mUser").value = m.username;
-    $("mPass").value = ""; $("mPass").placeholder = m.hasPassword ? "•••••• (unchanged)" : "";
-    $("mPrefix").value = m.discoveryPrefix; $("mBase").value = m.baseTopic; $("mTls").checked = !!m.tls;
+    if (!unsaved.has("mqtt")) {
+      $("mEnabled").checked = m.enabled; $("mHost").value = m.host; $("mPort").value = m.port; $("mUser").value = m.username;
+      $("mPass").value = ""; $("mPass").placeholder = m.hasPassword ? "•••••• (unchanged)" : "";
+      $("mPrefix").value = m.discoveryPrefix; $("mBase").value = m.baseTopic; $("mTls").checked = !!m.tls;
+    }
+    $("mStatus").hidden = !m.enabled;
+    $("mStatus").className = "small " + (m.connected || !m.lastError ? "" : "bad");
+    $("mStatus").textContent = m.connected ? `Connected since ${fmtWhen(m.since)}` : m.lastError ? `Not connected: ${m.lastError}. Trying again…` : "Connecting…";
+    if (m.enabled) again("mqtt", "ha", 5, loaders.ha);
   };
-  $("mSave").onclick = async () => { try { await api("/mqtt", { method: "PUT", body: mqttBody() }); toast("Saved"); loaders.ha(); } catch (e) { toast(e.message); } };
+  $("mSave").onclick = press($("mSave"), async () => { await api("/mqtt", { method: "PUT", body: mqttBody() }); unsaved.delete("mqtt"); toast("Saved"); await loaders.ha(); });
   $("mTest").onclick = async () => {
     $("mResult").textContent = "Connecting…"; $("mResult").className = "small muted";
     try { const r = await api("/mqtt/test", { method: "POST", body: mqttBody() }); $("mResult").textContent = r.ok ? "Connected" : `Couldn't connect: ${r.message}`; $("mResult").className = "small " + (r.ok ? "" : "bad"); }
@@ -806,14 +1001,14 @@
 
   // ---------- Device
   loaders.device = async () => {
-    $("dName").value = (await api("/status")).deviceName;
     const o = await api("/options");
-    $("dResume").checked = o.resumeLastChannel;
-    $("dIdle").value = String(o.idleStopHours ?? 4);
+    if (!unsaved.has("name")) $("dName").value = (await api("/status")).deviceName;
+    put($("dResume"), o.resumeLastChannel);
+    put($("dIdle"), String(o.idleStopHours ?? 4));
+    put($("dRows"), o.guideComfortable ? "1" : "");
     $("dLog").href = "/api/debug/log?token=" + encodeURIComponent(token);
     $("dCrash").href = "/api/debug/crash?token=" + encodeURIComponent(token);
-    loadSync();
-    loadDevices().catch(e => toast(e.message));
+    await Promise.all([loadSync(), loadUndo(), loadUpdate(), loadDevices()]);
   };
   const fmtDay = (ms) => ms ? new Date(ms).toLocaleDateString() : "unknown";
   async function loadDevices() {
@@ -826,15 +1021,38 @@
         if (!confirm(d.current ? "Unpair this device? You'll need the PIN to get back in." : `Unpair "${d.label}"?`)) return;
         try {
           await api(`/tokens/${d.id}`, { method: "DELETE" });
-          if (d.current) { store.set(null); token = null; showPair(); } else loadDevices();
+          if (d.current) unpaired(); else await loadDevices();
         } catch (e) { toast(e.message); }
       } }, "Unpair"))));
   }
-  $("dIdle").onchange = () => api("/options", { method: "PUT", body: { idleStopHours: Number($("dIdle").value) } })
-    .then(() => toast("Saved")).catch(e => toast(e.message));
-  $("dResume").onchange = () => api("/options", { method: "PUT", body: { resumeLastChannel: $("dResume").checked } })
-    .then(() => toast("Saved")).catch(e => toast(e.message));
-  $("dSave").onclick = async () => { await api("/device", { method: "PUT", body: { name: $("dName").value } }); toast("Saved — Home Assistant picks up the new name in a moment"); };
+  edits("name", "dName");
+  saves($("dIdle"), (v) => ({ idleStopHours: Number(v) }));
+  saves($("dResume"), (v) => ({ resumeLastChannel: v }));
+  saves($("dRows"), (v) => ({ guideComfortable: !!v }));
+  $("dSave").onclick = press($("dSave"), async () => {
+    await api("/device", { method: "PUT", body: { name: $("dName").value } });
+    unsaved.delete("name"); toast("Saved: Home Assistant picks up the new name in a moment");
+  });
+
+  // ---------- Version
+  let installed = null;
+  async function loadUpdate() { showUpdate(await api("/update")); }
+  function showUpdate(u) {
+    if (installed && u.installed !== installed) { location.reload(); return; } // this page came from the old version
+    installed = u.installed;
+    const what = {
+      checking: "Looking for a newer version…", downloading: `Downloading ${u.latest}: ${u.percent}%`,
+      installing: "Downloaded. Choose Install on the TV to finish. If it isn't asking, open Ferry there.", failed: `The update didn't work: ${u.error}`,
+    }[u.state] || (u.newer ? `Version ${u.latest} is out.` : u.state === "latest" ? "That's the latest version." : "");
+    $("uStatus").textContent = `Ferry ${u.installed}. ${what}`;
+    const busy = ["checking", "downloading", "installing"].includes(u.state);
+    $("uInstall").hidden = !u.newer || busy; $("uCheck").disabled = busy;
+    if (busy) again("update", "device", 2, loadUpdate);
+  }
+  $("uCheck").onclick = () => act(async () => { showUpdate(await api("/update", { method: "POST", body: {} })); again("update", "device", 1, loadUpdate); });
+  $("uInstall").onclick = () => act(async () => { showUpdate(await api("/update", { method: "POST", body: { install: true } })); again("update", "device", 1, loadUpdate); });
+
+  // ---------- Keep in sync
   function renderSync(st) {
     $("syncOn").hidden = !st.following; $("syncOff").hidden = st.following;
     $("syncErr").textContent = st.lastError || "";
@@ -843,7 +1061,7 @@
       $("syncStatus").textContent = `Following ${st.name || st.url} (${st.url}). Last checked: ${when}.`;
     }
   }
-  const loadSync = async () => { try { renderSync(await api("/sync")); } catch (e) { toast(e.message); } };
+  const loadSync = async () => renderSync(await api("/sync"));
   $("syncFind").onclick = async () => {
     $("syncPeers").textContent = "Looking…";
     try {
@@ -854,26 +1072,42 @@
         : [el("p", { className: "muted small" }, "No other Ferry boxes found. Enter the address instead.")]));
     } catch (e) { $("syncPeers").textContent = e.message; }
   };
-  $("syncFollow").onclick = async () => {
-    $("syncErr").textContent = "Connecting…";
+  const some = (n) => n === 1 ? "1 playlist" : `${n || "no"} playlists`;
+  $("syncFollow").onclick = press($("syncFollow"), async () => {
+    $("syncErr").textContent = "";
+    const body = { url: $("syncUrl").value, pin: $("syncPin").value };
     try {
-      renderSync(await api("/sync", { method: "PUT", body: { url: $("syncUrl").value, pin: $("syncPin").value } }));
-      toast("Following — reloading channels now");
+      const it = await api("/sync/look", { method: "POST", body });
+      const yes = (it.theirs || !it.ours) && confirm(`${it.name} has ${some(it.theirs)}, this box has ${some(it.ours)}.\n\nFollow ${it.name}? Its playlists, favourites and settings take the place of this box's, now and whenever they change there. "Undo last import" brings this box's own back.`);
+      if (!yes) {
+        api("/sync/look", { method: "DELETE" }).catch(() => {});
+        if (!it.theirs && it.ours) $("syncErr").textContent = `${it.name} has no playlists, so following it would remove the ${it.ours} on this box. To copy this box's setup to it, open its web page and follow this box from there.`;
+        return;
+      }
+      renderSync(await api("/sync", { method: "PUT", body, wait: 180 }));
+      $("syncPin").value = "";
+      if (!$("syncErr").textContent) await watchImport("Following.");
     } catch (e) { $("syncErr").textContent = e.message; }
-  };
-  $("syncNow").onclick = async () => { try { renderSync(await api("/sync/now", { method: "POST" })); toast("Checked"); } catch (e) { toast(e.message); } };
-  $("syncStop").onclick = async () => { if (confirm("Stop following? This box keeps its current setup.")) renderSync(await api("/sync", { method: "DELETE" })); };
+  });
+  $("syncNow").onclick = press($("syncNow"), async () => {
+    const st = await api("/sync/now", { method: "POST", wait: 180 });
+    renderSync(st); toast(st.lastError ? "That didn't work" : "Up to date");
+  });
+  $("syncStop").onclick = press($("syncStop"), async () => { if (confirm("Stop following? This box keeps its current setup.")) renderSync(await api("/sync", { method: "DELETE" })); });
 
+  // ---------- Backup
   $("bExport").onclick = async () => {
     try {
       const data = await api("/export" + ($("bSecrets").checked ? "?secrets=1" : ""));
+      const left = data.leftOut || [];
       const name = (data.from || "ferry").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       const day = new Date().toISOString().slice(0, 10);
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
       const a = el("a", { href: url, download: `ferry-${name}-${day}.json` });
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       $("bResult").textContent = `Exported ${data.sources.length} playlist(s) and ${data.channels.length} channel choices` +
-        (data.includesPasswords ? ", with passwords." : ", without passwords.");
+        (data.includesPasswords ? ", with logins: keep the file private." : ", without logins.") +
+        (left.length ? ` Left out because they are, or may contain, a login: ${left.join("; ")}. Enter them on the other box after importing there, unless it has them already.` : "");
     } catch (e) { toast(e.message); }
   };
   $("bImport").onclick = () => $("bFile").click();
@@ -884,23 +1118,53 @@
     try { data = JSON.parse(await f.text()); } catch { return toast("That isn't a Ferry export file"); }
     if (!data.ferryExport) return toast("That isn't a Ferry export file");
     const when = data.exportedAt ? new Date(data.exportedAt).toLocaleString() : "unknown date";
-    if (!confirm(`Replace this Ferry's setup with the one from "${data.from || "another Ferry"}" (${when})?\n\nPlaylists not in the file are removed from this box.`)) return;
-    try {
-      const r = await api("/import", { method: "POST", body: data });
-      $("bResult").textContent = `Imported ${r.sources} playlist(s)` + (r.removedSources ? `, removed ${r.removedSources}` : "") +
-        `. Ferry is reloading the channels and guide now — this takes a minute or two.`;
-      toast("Imported");
-    } catch (e) { toast(e.message); }
+    const from = data.from || "another Ferry", theirs = (data.sources || []).length;
+    await act(async () => {
+      const ours = (await api("/sources")).length;
+      if (!theirs && ours) throw new Error(`That file has no playlists, so it would remove the ${ours} on this box. Nothing was changed`);
+      if (!confirm(`The setup from "${from}" (${when}) has ${some(theirs)}, this box has ${some(ours)}.\n\nImport it? It takes the place of this box's playlists, favourites and settings. You can undo it afterwards.`)) return;
+      $("bResult").textContent = "Importing…"; $("bResult").className = "small";
+      const r = await api("/import", { method: "POST", body: data, wait: 180 });
+      await watchImport(`Imported ${some(r.sources)}` + (r.removedSources ? `, removed ${r.removedSources}.` : "."));
+    }, () => { $("bResult").textContent = ""; });
   };
-  $("unpair").onclick = async () => { if (confirm("Unpair every device?")) { await api("/tokens/revoke", { method: "POST" }); store.set(null); token = null; showPair(); } };
+  // Says how the playlists get on after an import, until there is nothing left to wait for.
+  async function watchImport(said) {
+    const list = await api("/sources"), busy = list.filter(s => s.refreshing), wait = list.filter(s => s.waiting), bad = list.filter(s => s.lastError && !busy.includes(s) && !wait.includes(s));
+    $("bResult").className = "small" + (bad.length ? " bad" : "");
+    $("bResult").textContent = [said,
+      busy.length ? `Downloading ${busy.map(s => s.name).join(", ")}…` : "",
+      wait.length ? `${wait.map(s => s.name).join(", ")} will be downloaded once nothing is playing on the TV.` : "",
+      ...bad.map(s => `${s.name}: ${s.lastError}.`),
+      !busy.length && !wait.length && !bad.length ? `Ready: ${list.reduce((n, s) => n + s.channelCount, 0).toLocaleString()} channels.` : "",
+    ].filter(Boolean).join(" ");
+    if (busy.length || wait.length) again("import", "device", 3, () => watchImport(said));
+    await loadUndo();
+  }
+  async function loadUndo() {
+    const u = await api("/import/undo");
+    $("bUndoBox").hidden = !u.available;
+    if (u.available) $("bUndoText").textContent = `This box's own setup (${some(u.sources)}) from before the import from ${u.from || "another Ferry"} on ${fmtWhen(u.at)} is still here.`;
+  }
+  $("bUndo").onclick = press($("bUndo"), async () => {
+    if (!confirm("Put back this box's setup from before the last import? If it follows another Ferry, it stops doing so.")) return;
+    await api("/import/undo", { method: "POST", wait: 180 });
+    await loadSync(); await watchImport("Put back.");
+  });
+  $("unpair").onclick = press($("unpair"), async () => { if (confirm("Unpair every device?")) { await api("/tokens/revoke", { method: "POST" }); unpaired(); } });
 
   // ---------- Boot
   async function start() {
     $("pair").hidden = true; $("app").hidden = false;
-    try { renderStatus(await api("/status")); connectWs(); } catch {}
+    connectWs(); ask();
+    loaders[tab]?.()?.catch(() => {});
   }
-  const qpPin = new URLSearchParams(location.search).get("pin");
-  if (qpPin && !token) pair(qpPin);
+  // The TV's QR code carries the PIN. This phone may still hold a pairing that has since been removed,
+  // so see whether it works before leaving the PIN alone.
+  const qrPin = new URLSearchParams(location.search).get("pin");
+  if (qrPin) history.replaceState(null, "", "/");
+  if (qrPin && token) api("/status").then(start, () => token ? start() : pair(qrPin));
+  else if (qrPin) pair(qrPin);
   else if (token) start();
   else showPair();
 })();
