@@ -24,7 +24,7 @@ An Android TV IPTV player built to be driven by Home Assistant: MQTT discovery, 
 | Recently watched | A group in TV Guide / Channel List with the channels you've watched lately |
 | Sleep timer | 15–120 minutes from the controls row or Home Assistant, with a one-minute warning |
 | Keep in sync | A box can follow another Ferry and pick up its setup changes automatically |
-| Football | Fixtures for the competitions you pick; finds every stream in your playlist that might show a match (Sky's guide, your guides, channel names), scores that keep up while you look, learns which channels work, reminds you before kick-off (one match or every one of My teams'), tells HA about the next match |
+| Football | Fixtures for the competitions you pick; finds every stream in your playlist that might show a match (Sky's guide, your guides, channel names), scores that keep up while you look, learns which channels work, says when one of your teams scores (if you turn that on), reminds you before kick-off (one match or every one of My teams'), tells HA about the next match |
 | Start-up | Optionally opens straight into the last watched channel; the guide reopens on the section and group you left. "Still watching?" after hours with the remote untouched |
 | Web config | Phone-friendly page with PIN/QR pairing at `http://<tv-ip>:8765`, including backup & sync between boxes |
 | Home Assistant | MQTT discovery, deep links, REST API, mDNS (`_ferry._tcp`) |
@@ -157,9 +157,11 @@ by hand; manual picks stick across refreshes.
 ### Football
 
 **⚽ Sports** (main menu) shows fixtures from ESPN's public data for the competitions you pick in
-Settings or on the web page (Premier League and Champions League by default; also Europa/Conference League, FA Cup, EFL
-Cup, Championship, Scottish Premiership, La Liga, Bundesliga, Serie A, Ligue 1, World Cup qualifiers
-and the Nations League). Tabs: **★ My teams** (pick clubs under **Clubs**), **Today** (live and
+Settings or on the web page (Premier League and Champions League by default). There are 38 to choose
+from, listed by where they are: England down to the National League, the cups and the Women's Super
+League; Scotland and Ireland; the European cups; the big leagues and cups abroad; and internationals,
+with qualifiers and friendlies. Each one you add is one more thing to fetch, so pick the ones you
+follow. Tabs: **★ My teams** (pick clubs under **Clubs**), **Today** (live and
 today's games), one per competition. The last scores show at once and each competition then catches up
 on its own; while the screen is showing, live scores refresh every minute. Postponed and abandoned
 matches say so. Choosing a match shows **Watch** (the best stream, one press),
@@ -186,13 +188,20 @@ slower ones finish:
 "Around kick-off" means a listing starting up to 75 minutes before (build-up shows that run into the
 game, e.g. Viaplay's 15:30 "Premier League" for a 16:30 kick-off) and lasting no more than 4 hours.
 
-Other sports (incl. darts' "Premier League"), other countries' "Premier Leagues", youth/women's games,
+Other sports (incl. darts' "Premier League", and basketball clubs that share a football club's name),
+other countries' "Premier Leagues", youth/women's games, old matches shown again,
 magazine shows ("Preview", "Highlights", "Jej Wysokość Premier League"), other clubs' own channels
 (MUTV, LFC TV) and look-alike names are filtered out; UK streams rank first. **Ferry learns which
 channels show a competition**: a stream played from this list that is still playing ten minutes later
 (so it was the right match, not one you tried and left) is remembered and boosted next time. Playing a
 stream makes the list the channel up/down list — ▲ ▼ move through the candidates, nothing switches
 on its own; Back returns to the list.
+
+**Goal alerts** (off by default; Settings, or the web page under your clubs) put a small note in the corner
+when there's a goal in a My teams match and you're watching something else in Ferry: the score, who
+scored and when, for ten seconds, taking no button press. A goal that's then ruled out is said too. It
+stays quiet about a match you're watching, whose picture is behind the score, on the Sports screen, and
+when Ferry isn't on screen. Scores are asked for once a minute, only while one of your clubs is playing.
 
 Home Assistant gets `sensor.<name>_next_match` (kick-off of the next My teams match, with title,
 competition, score and a `deep_link` attribute such as `ferry://football/401915382`), so an automation
