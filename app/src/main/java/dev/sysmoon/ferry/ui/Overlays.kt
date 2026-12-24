@@ -127,7 +127,7 @@ fun GoalNote(goal: dev.sysmoon.ferry.data.Goal, onDone: () -> Unit, modifier: Mo
     val shape = RoundedCornerShape(16.dp)
     val tint = if (goal.ours && !goal.ruledOut) FerryColors.Gold else FerryColors.Muted
     Column(
-        modifier.width(340.dp).clip(shape).background(FerryColors.Navy.copy(alpha = 0.96f))
+        modifier.width(340.dp).clip(shape).background(FerryColors.Navy)
             .border(androidx.compose.foundation.BorderStroke(1.dp, FerryColors.Line), shape)
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
