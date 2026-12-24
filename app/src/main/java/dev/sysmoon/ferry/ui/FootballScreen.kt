@@ -2,6 +2,13 @@
 
 package dev.sysmoon.ferry.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
@@ -59,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Border
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -408,26 +414,37 @@ private fun Tabs(state: FootballState, competitions: List<Competition>, haveMyTe
     ) {
         items(tabs, key = { it.label }) { t ->
             val selected = state.tab == t
-            Button(
-                onClick = { choose(t) },
-                colors = androidx.tv.material3.ButtonDefaults.colors(
-                    containerColor = if (selected) FerryColors.Gold.copy(alpha = 0.16f) else Color.Transparent,
-                    contentColor = if (selected) FerryColors.Gold else FerryColors.Muted,
-                    focusedContainerColor = FerryColors.Gold,
-                    focusedContentColor = FerryColors.Deep,
-                    pressedContainerColor = FerryColors.Gold,
-                    pressedContentColor = FerryColors.Deep,
-                ),
-                modifier = (if (selected) Modifier.focusRequester(focus) else Modifier).onFocusChanged { if (it.isFocused) over = t },
-            ) {
-                if (t == FootballTab.MyTeams) {
-                    androidx.tv.material3.Icon(FerryIcons.Star, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                }
+            TabPill(
                 // Long competition names get their short form so the row fits.
-                Text(if (t is FootballTab.Comp && competitions.size > 4) t.c.short else t.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-            }
+                if (t is FootballTab.Comp && competitions.size > 4) t.c.short else t.label,
+                if (t == FootballTab.MyTeams) FerryIcons.Star else null,
+                selected,
+                (if (selected) Modifier.focusRequester(focus) else Modifier).onFocusChanged { if (it.isFocused) over = t },
+            ) { choose(t) }
         }
+    }
+}
+
+/** One tab. The highlight is drawn, not animated: the row stays quick to move along. */
+@Composable
+private fun TabPill(label: String, icon: ImageVector?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val ink = if (focused) FerryColors.Deep else if (selected) FerryColors.Gold else FerryColors.Muted
+    Row(
+        modifier.height(42.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .drawBehind {
+                val round = CornerRadius(size.height / 2)
+                if (focused) drawRoundRect(FerryColors.Gold, cornerRadius = round)
+                else if (selected) drawRoundRect(FerryColors.Gold.copy(alpha = 0.16f), cornerRadius = round)
+            }
+            .semantics { this.selected = selected }
+            .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) androidx.tv.material3.Icon(icon, null, tint = ink, modifier = Modifier.padding(end = 6.dp).size(16.dp))
+        Text(label, color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
@@ -529,15 +546,10 @@ private fun FixtureList(
 
 @Composable
 private fun MatchRow(f: Fixture, time: String, myTeams: Set<String>, reminded: Boolean, showCompetition: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    ListItem(
-        selected = false,
+    FerryRow(
         onClick = onClick,
         modifier = modifier,
-        colors = ferryListItemColors(),
-        border = ferryListItemBorder(),
-        shape = ferryListItemShape(),
-        scale = ferryListItemScale(),
-        leadingContent = {
+        leading = {
             Box(Modifier.width(84.dp), contentAlignment = Alignment.CenterStart) {
                 when (f.state) {
                     MatchState.LIVE -> Tag(f.detail, FerryColors.Live, dot = true)
@@ -547,7 +559,7 @@ private fun MatchRow(f: Fixture, time: String, myTeams: Set<String>, reminded: B
                 }
             }
         },
-        headlineContent = {
+        headline = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TeamName(f.home, f.home.id in myTeams, Modifier.weight(1f), alignEnd = true)
                 Text(
@@ -563,7 +575,7 @@ private fun MatchRow(f: Fixture, time: String, myTeams: Set<String>, reminded: B
                 TeamName(f.away, f.away.id in myTeams, Modifier.weight(1f), alignEnd = false)
             }
         },
-        trailingContent = {
+        trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (reminded) {
                     androidx.tv.material3.Icon(FerryIcons.Bell, null, tint = FerryColors.Sea, modifier = Modifier.size(14.dp))
@@ -801,27 +813,22 @@ private fun Streams(state: FootballState, match: String, latest: List<StreamCand
                     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 12.dp))
             }
             items(members, key = { it.channel.id }, contentType = { "stream" }) { c ->
-                ListItem(
-                    selected = false,
+                FerryRow(
                     onClick = { onPlay(c, order) },
                     modifier = if (c.channel.id == state.lastPlayed) Modifier.focusRequester(played) else Modifier,
-                    colors = ferryListItemColors(),
-                    border = ferryListItemBorder(),
-                    shape = ferryListItemShape(),
-                    scale = ferryListItemScale(),
-                    leadingContent = { LogoChip(c.channel.logo, c.channel.name, width = 58.dp, height = 36.dp) },
-                    headlineContent = {
+                    leading = { LogoChip(c.channel.logo, c.channel.name, width = 58.dp, height = 36.dp) },
+                    headline = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
                             c.quality?.let { Spacer(Modifier.width(8.dp)); Tag(it, FerryColors.Muted, filled = false, upper = false) }
                             if (c.country != null && group != StreamCandidate.Group.UK) { Spacer(Modifier.width(6.dp)); Tag(c.country, FerryColors.Muted, filled = false) }
                         }
                     },
-                    supportingContent = {
+                    supporting = {
                         Text(if (c.channel.groupTitle == null) c.reason else "${c.reason}  ·  ${c.channel.groupTitle}",
                             color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
-                    trailingContent = {
+                    trailing = {
                         Tag(c.strength, when { c.score >= 85 -> FerryColors.Gold; c.score >= 60 -> FerryColors.Sea; else -> FerryColors.Muted }, filled = c.score >= 85)
                     },
                 )

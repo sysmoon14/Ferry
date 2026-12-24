@@ -4,8 +4,6 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +37,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -372,13 +373,20 @@ fun PlayerScreen(onBack: () -> Unit) {
             }
         }
 
-        AnimatedVisibility(
-            visible = cardVisible && browseChannel != null,
-            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 4 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 4 },
-            modifier = Modifier.align(Alignment.BottomCenter),
+        // Moved and faded as it stands, each part on its own: fading it as one sheet meant a second
+        // full-width picture to draw and blend on every frame, over the video.
+        val cardUp = animateFloatAsState(
+            if (cardVisible && browseChannel != null) 1f else 0f, tween(if (cardVisible) 220 else 160), label = "card",
+        )
+        // Once there, it stays there and simply isn't drawn: building it was the slow part of opening it.
+        val ch = browseChannel
+        if (ch != null) Box(
+            Modifier.align(Alignment.BottomCenter).graphicsLayer {
+                alpha = cardUp.value
+                translationY = (1f - cardUp.value) * 48.dp.toPx()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
         ) {
-            val ch = browseChannel ?: return@AnimatedVisibility
             InfoCard(
                 channel = ch,
                 programmes = programmes,

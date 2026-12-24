@@ -159,7 +159,7 @@ fun ChannelMenu(
                     }
                 }
                 if (jumps.isNotEmpty()) item("jump") {
-                    MenuRow(FerryIcons.Forward, "Go to an evening", jumps.take(2).joinToString(", ") { it.first } + if (jumps.size > 2) "…" else "") { picker = Picker.EVENING }
+                    MenuRow(FerryIcons.Forward, "Go to an evening", jumps.take(2).joinToString(", ") { it.first } + if (jumps.size > 2) "…" else "", landing(Picker.EVENING)) { choose(Picker.EVENING) }
                 }
                 if (isPlaying) {
                     if (audio.size > 1) item("audio") {

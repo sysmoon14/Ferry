@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.compose.animation.core.animateFloatAsState
@@ -517,7 +516,6 @@ fun GuideScreen(
             if (hasRail && (railBuilt || railOpen)) Column(
                 Modifier.width(RAIL_WIDTH).fillMaxHeight()
                     .graphicsLayer { alpha = railShown.value; translationX = (railShown.value - 1f) * 24.dp.toPx() }
-                    .focusProperties { canFocus = railOpen }
                     .onFocusChanged { railFocused = it.hasFocus }
                     .focusGroup(),
             ) {
@@ -543,7 +541,9 @@ fun GuideScreen(
                         }
                         GroupRow(
                             entry.label, entry.icon, count, isSelected,
-                            if (isSelected) Modifier.focusRequester(railFocus) else Modifier,
+                            Modifier.focusProperties { canFocus = railOpen }.then(if (isSelected) Modifier.focusRequester(railFocus) else Modifier),
+                            // To the menu's own current entry, like Back, not whichever is level with this row.
+                            onLeft = focusMenu,
                             // Right goes into the group, like OK.
                             onRight = {
                                 if (isSelected) focusContent(GuideFocus.Stay, false, entry.key)
@@ -581,7 +581,6 @@ private fun NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester,
     Column(
         Modifier
             .onFocusChanged { onFocus(it.hasFocus) }
-            .focusProperties { canFocus = reachable }
             .focusGroup()
             .fillMaxHeight()
             .padding(horizontal = 12.dp, vertical = 16.dp),
@@ -597,7 +596,10 @@ private fun NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester,
         Spacer(Modifier.height(20.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MenuItem.entries.forEach { item ->
-                NavItem(item, item == current, shown, if (item == current) Modifier.focusRequester(menuFocus) else Modifier) { onEnter(item) }
+                // Said for each item: said for the menu as a whole, the menu itself could take the
+                // highlight, and then nothing in it was lit and Up and Down did nothing.
+                val place = Modifier.focusProperties { canFocus = reachable }
+                NavItem(item, item == current, shown, if (item == current) place.focusRequester(menuFocus) else place) { onEnter(item) }
             }
         }
     }
@@ -605,15 +607,15 @@ private fun NavRail(open: Boolean, current: MenuItem, menuFocus: FocusRequester,
 
 /** A group in the group list. The highlight is drawn, not animated: it's where you are the moment you press. */
 @Composable
-private fun GroupRow(label: String, icon: ImageVector?, count: Int?, isSelected: Boolean, modifier: Modifier, onRight: () -> Unit, onClick: () -> Unit) {
+private fun GroupRow(label: String, icon: ImageVector?, count: Int?, isSelected: Boolean, modifier: Modifier, onLeft: () -> Unit, onRight: () -> Unit, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val ink = if (isSelected) FerryColors.Gold else FerryColors.Text
     Row(
         modifier.fillMaxWidth().height(48.dp)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { e ->
-                if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
-                if (e.type == KeyEventType.KeyDown) onRight()
+                val move = when (e.key) { Key.DirectionLeft -> onLeft; Key.DirectionRight -> onRight; else -> return@onPreviewKeyEvent false }
+                if (e.type == KeyEventType.KeyDown) move()
                 true
             }
             .drawBehind {
@@ -699,16 +701,12 @@ private fun ChannelRow(
     val next = if (now != null) programmes.getOrNull(1) else programmes.firstOrNull()
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
 
-    ListItem(
+    FerryRow(
         selected = playing,
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier,
-        colors = ferryListItemColors(),
-        border = ferryListItemBorder(),
-        shape = ferryListItemShape(),
-        scale = ferryListItemScale(),
-        leadingContent = {
+        leading = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "${channel.shownNumber}",
@@ -719,7 +717,7 @@ private fun ChannelRow(
                 LogoChip(channel.logo, channel.name, width = 64.dp, height = 40.dp)
             }
         },
-        headlineContent = {
+        headline = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (channel.favourite) {
                     Icon(FerryIcons.Star, null, tint = FerryColors.Text, modifier = Modifier.size(15.dp))
@@ -737,7 +735,7 @@ private fun ChannelRow(
                 }
             }
         },
-        supportingContent = {
+        supporting = {
             Column {
                 Text(
                     now?.title ?: "No guide data",

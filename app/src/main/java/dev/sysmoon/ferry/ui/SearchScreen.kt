@@ -62,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.sysmoon.ferry.Logs
@@ -329,13 +328,11 @@ fun SearchScreen(state: SearchState, active: Boolean, onOpenPlayer: () -> Unit) 
             ) {
                 item(key = "recent") { SectionLabel("Recent searches") }
                 itemsIndexed(recent, key = { _, q -> "r$q" }) { i, q ->
-                    ListItem(
-                        selected = false,
+                    FerryRow(
                         onClick = { keyboard?.hide(); state.ask(q, recent = true) },
                         modifier = if (i == 0) Modifier.focusRequester(firstRow) else Modifier,
-                        colors = ferryListItemColors(), border = ferryListItemBorder(), shape = ferryListItemShape(), scale = ferryListItemScale(),
-                        leadingContent = { androidx.tv.material3.Icon(FerryIcons.History, null, modifier = Modifier.size(20.dp)) },
-                        headlineContent = { Text(q, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall) },
+                        leading = { androidx.tv.material3.Icon(FerryIcons.History, null, modifier = Modifier.size(20.dp)) },
+                        headline = { Text(q, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall) },
                     )
                 }
             }
@@ -395,27 +392,22 @@ private fun ResultList(
             item(key = "h$kind", contentType = "heading") { SectionLabel("${kind.label}  ·  ${list.size}") }
             items(list, key = { it.key }, contentType = { "result" }) { h ->
                 val ch = h.channel
-                ListItem(
-                    selected = false,
+                FerryRow(
                     onClick = { onPick(h) },
                     modifier = Modifier.onFocusChanged { if (it.isFocused) state.at = h.key }
                         .then(if (h.key == first) Modifier.focusRequester(firstRow) else Modifier)
                         .then(if (h.key == state.opened) Modifier.focusRequester(openedRow) else Modifier),
-                    colors = ferryListItemColors(),
-                    border = ferryListItemBorder(),
-                    shape = ferryListItemShape(),
-                    scale = ferryListItemScale(),
-                    leadingContent = {
+                    leading = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(h.number, color = FerryColors.Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(44.dp), maxLines = 1)
                             LogoChip(ch.logo, ch.name, width = 58.dp, height = 36.dp)
                         }
                     },
-                    headlineContent = { Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall) },
-                    supportingContent = {
+                    headline = { Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall) },
+                    supporting = {
                         Text(h.line, color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
-                    trailingContent = when (kind) {
+                    trailing = when (kind) {
                         Kind.CHANNEL -> null
                         Kind.NOW -> ({ Tag("Live", FerryColors.Live, dot = true) })
                         Kind.PAST -> ({ Tag("Catch-up", FerryColors.Sea, filled = false) })

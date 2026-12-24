@@ -31,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.sysmoon.ferry.Logs
@@ -180,22 +179,17 @@ fun ProviderBrowser(
             ) {
                 itemsIndexed(cats!!, key = { _, it -> categoryKey(it) }) { i, cat ->
                     val key = categoryKey(cat)
-                    ListItem(
-                        selected = false,
+                    FerryRow(
                         onClick = { open = cat },
                         modifier = Modifier.onFocusChanged { if (it.isFocused) at[0] = key to i }
                             .then(if (target?.first == key) Modifier.focusRequester(targetFocus) else Modifier),
-                        colors = ferryListItemColors(),
-                        border = ferryListItemBorder(),
-                        shape = ferryListItemShape(),
-                        scale = ferryListItemScale(),
-                        headlineContent = {
+                        headline = {
                             Text(cat.name ?: "No category", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         },
-                        supportingContent = if (manySources) ({
+                        supporting = if (manySources) ({
                             Text(cat.source, color = FerryColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }) else null,
-                        trailingContent = {
+                        trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("%,d".format(cat.count), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 Icon(FerryIcons.ChevronRight, null, tint = FerryColors.Muted, modifier = Modifier.padding(start = 6.dp).size(20.dp))
@@ -219,16 +213,12 @@ fun ProviderBrowser(
                 itemsIndexed(streams, key = { _, it -> it.key }) { i, s ->
                     val ch = s.channel
                     val playing = ch.id == playingId
-                    ListItem(
+                    FerryRow(
                         selected = playing,
                         onClick = { graph.player.startExact(ch); onOpenPlayer() },
                         modifier = Modifier.onFocusChanged { if (it.isFocused) at[0] = s.key to i }
                             .then(if (target?.first == s.key) Modifier.focusRequester(targetFocus) else Modifier),
-                        colors = ferryListItemColors(),
-                        border = ferryListItemBorder(),
-                        shape = ferryListItemShape(),
-                        scale = ferryListItemScale(),
-                        leadingContent = {
+                        leading = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     ch.number?.toString().orEmpty(),
@@ -241,10 +231,10 @@ fun ProviderBrowser(
                             }
                         },
                         // The provider's own name, quality tags and all.
-                        headlineContent = {
+                        headline = {
                             Text(ch.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         },
-                        supportingContent = {
+                        supporting = {
                             Text(
                                 s.detail,
                                 color = FerryColors.Muted,
@@ -253,7 +243,7 @@ fun ProviderBrowser(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         },
-                        trailingContent = {
+                        trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (ch.primaryId != null) Tag("Backup", FerryColors.Muted, filled = false)
                                 if (ch.hidden) { Spacer(Modifier.width(6.dp)); Tag("Hidden", FerryColors.Muted, filled = false) }
