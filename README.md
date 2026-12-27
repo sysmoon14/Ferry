@@ -430,6 +430,8 @@ All under `/api`, `Authorization: Bearer <token>` (WebSocket: `?token=`).
 | GET | `/popular/now` | what most people are likely to be watching: a `channel` and its `now` (as above) for each big match being played (with `match` and `competition`), then the UK's most watched channels in order. It goes by which channels the country watches most, not by live viewing figures |
 | GET | `/programmes?q=` | programmes with that in their title, on now first and then the soonest (up to 12, visible channels only): `channel`, `title`, `start`, `stop` (epoch ms), `reminder` |
 | GET | `/channels/{id}/later` | what is on that channel now and what follows (up to 12): `title`, `start`, `stop` (epoch ms), `reminder` |
+| GET | `/channels/{id}/stream?skip=&max=` | one stream for an app on the TV to play itself, best first: `id`, `url`, `agent` (the User-Agent to use). `skip` leaves out one already tried, `max=1080` any named as sharper. With none, `why`: `playing` (Ferry has a stream open), `full` (the TV account has none to spare) or `none`. **Only answers apps on the same TV**, as the address has your TV account's login in it |
+| POST | `/channels/{id}/stream/failed` | `{stream}`: that one wouldn't play, so it moves down the channel's list for a while. Same TV only |
 | GET | `/reminders` | the reminders that are set: `channelId`, `channel`, `title`, `start`, `stop`, `fixtureId` (for a match) |
 | POST | `/reminders` | `{channelId, start, on?}` sets the reminder for the programme starting then, or removes it (`on: false`) |
 | POST | `/reminders/cancel` | `{channelId, start, fixtureId?}` cancels a reminder as `/reminders` lists it |

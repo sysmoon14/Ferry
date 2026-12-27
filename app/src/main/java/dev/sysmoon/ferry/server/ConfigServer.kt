@@ -8,6 +8,7 @@ import dev.sysmoon.ferry.server.routes.debugRoutes
 import dev.sysmoon.ferry.server.routes.deviceRoutes
 import dev.sysmoon.ferry.server.routes.footballRoutes
 import dev.sysmoon.ferry.server.routes.guideRoutes
+import dev.sysmoon.ferry.server.routes.liveRoutes
 import dev.sysmoon.ferry.server.routes.mqttRoutes
 import dev.sysmoon.ferry.server.routes.playbackRoutes
 import dev.sysmoon.ferry.server.routes.providerRoutes
@@ -113,6 +114,7 @@ class ConfigServer(private val g: AppGraph) {
                     sourceRoutes(api)
                     guideRoutes(api)
                     channelRoutes(api)
+                    liveRoutes(api)
                     footballRoutes(api)
                     playbackRoutes(api)
                     providerRoutes(api)

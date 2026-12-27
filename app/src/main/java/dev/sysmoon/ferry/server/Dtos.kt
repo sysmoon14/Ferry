@@ -355,6 +355,14 @@ fun NowPlaying.toStatus(deviceName: String, stats: dev.sysmoon.ferry.player.Play
     canOpen = canOpen,
 )
 
+// ---- A channel for Harbour to play itself
+/**
+ * One stream to play. Or, with none, [why]: "playing" when Ferry has a stream open itself, "full" when the TV account has
+ * none to spare, and "none" when nothing this channel has will do.
+ */
+@Serializable data class LiveDto(val id: String? = null, val url: String? = null, val agent: String? = null, val why: String? = null)
+@Serializable data class LiveFailedRequest(val stream: String)
+
 @Serializable data class BbcRegionDto(val id: String, val label: String)
 @Serializable data class BbcCheckDto(val channel: String, val ok: Boolean, val service: String?, val detail: String)
 

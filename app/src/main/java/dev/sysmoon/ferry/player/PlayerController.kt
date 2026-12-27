@@ -758,7 +758,7 @@ class PlayerController(
     }
 
     /** Remembers a stream's failure, so it moves down its channel's list for a while. */
-    private suspend fun noteFailure(streamId: String) {
+    suspend fun noteFailure(streamId: String) {
         val now = System.currentTimeMillis()
         val times = StreamChoice.recordFailure(settings.streamFailures()[streamId].orEmpty(), now)
         settings.setStreamFailures(streamId, times, keepAfter = now - StreamChoice.FAILURE_WINDOW_MS)
